@@ -3,7 +3,7 @@
 export async function layoutPreview(chart) {
   const {createPanels,positionPanels,capture,center,screenSize} = await import('./geometry.js');
   const {renderer}=await import('./gl.js');
-  const w=1240,h=1000,f=750,cx=445,cy=325,d=3.9;
+  const w=1240,h=1000,f=750,cx=445,cy=325,d=3.8;
   const identity=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
   const anchor=capture({matrix:identity});
   const panels=createPanels(40);
@@ -19,7 +19,7 @@ export async function layoutPreview(chart) {
   gl.bindTexture(gl.TEXTURE_2D,texture);
   gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,w,h);
   const sub={colorTexture:texture,viewport:{x:0,y:0,width:w,height:h}};
-  draw.controls(views,[sub],panels,null,1,{panels,total:40,cursor:16,dm:39},null);
+  draw.controls(views,[sub],panels,null,1,{panels,total:40,cursor:16,dm:38},null);
   const fbo=gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);

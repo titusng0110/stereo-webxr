@@ -39,7 +39,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   const subs = [{viewport:{}},{viewport:{}}], portScratch = [{},{}], projectionSubs = [];
   let spinner, frameId, lastDimensions;
   let inputs;
-  let dm = 39, lastActive = performance.now(), until = 0, message = '';
+  let dm = 38, lastActive = performance.now(), until = 0, message = '';
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
   const buttons = new Buttons();
   const panels = createPanels(items.length);

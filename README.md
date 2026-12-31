@@ -19,14 +19,14 @@ If you want to check eye order, save the [test chart](tests/eye-chart.jpg) to th
 
 <table>
 <tr>
-<td width="56%"><img src="docs/controls.png" alt="Simulated view of the stereo test chart at 3.9 m with navigation below and distance controls to the right"></td>
+<td width="56%"><img src="docs/controls.png" alt="Simulated view of the stereo test chart at 3.8 m with navigation below and distance controls to the right"></td>
 <td width="44%"><img src="docs/tracked-inputs.png" alt="Virtual hands and Touch Plus controllers rendered using simulated tracking poses"></td>
 </tr>
 </table>
 
 | Action | How it works |
 | --- | --- |
-| Move the screen | **−** brings the photo closer. **+** moves it farther away. Each session starts at **3.9 m**, with 0.2 m steps and limits of 1–8 m. The distance carries across photos. |
+| Move the screen | **−** brings the photo closer. **+** moves it farther away. Each session starts at **3.8 m**, with 0.2 m steps and limits of 1–8 m. The distance carries across photos. |
 | Browse one at a time | **Next** or right-controller **A** advances. **Previous** or **B** goes back. Both wrap. Holding a button advances once. |
 | Jump through an album | Select a numbered square. The counter shows the exact photo and the mint square marks its group. No intermediate photos are decoded. |
 | Recenter | Use the Quest system action. The next valid head pose establishes the new center and heading of the 2 × 2 m viewing area. |

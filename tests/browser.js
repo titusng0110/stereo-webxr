@@ -169,7 +169,7 @@ try {
     const canvas = document.createElement('canvas');
     canvas.width=atlasWidth;canvas.height=atlasHeight;
     return [15,40,1000].map(total=>{
-      paintPanel(canvas.getContext('2d'),{dm:39,cursor:Math.min(16,total-1),panels:createPanels(total),total});
+      paintPanel(canvas.getContext('2d'),{dm:38,cursor:Math.min(16,total-1),panels:createPanels(total),total});
       return canvas.toDataURL().split(',')[1];
     });
   });
@@ -213,7 +213,7 @@ try {
   await entry.locator('#media').setInputFiles([files[1]]);
   await entry.locator('#enter').click({timeout:5000});
   await Promise.race([firstPhoto,entry.waitForTimeout(8000)]);
-  assert.equal(await entry.evaluate(()=>window.entryDistance),-3.9);
+  assert.equal(await entry.evaluate(()=>window.entryDistance),-3.8);
   await entry.evaluate(()=>window.finishEntry());
   await entry.locator('#timing summary').click({timeout:3000});
   const timings=await entry.locator('#timing').innerText();
