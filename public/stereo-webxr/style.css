@@ -22,6 +22,8 @@ small,#support,#result,details { display:block; font-size:15px; color:var(--mute
 .link { color:var(--mint); background:none; font-size:14px; padding:10px; font-weight:500; text-decoration:underline; text-underline-offset:4px }
 .link:hover:enabled { color:white; background:none }
 hr { margin:20px 0 26px; border:0; border-top:1px solid var(--line) }
+.memory { display:flex; align-items:center; gap:10px; margin-bottom:18px; color:var(--muted); font-size:15px; text-align:left; cursor:pointer }
+.memory input { accent-color:var(--mint); width:20px; height:20px; margin:0; flex-shrink:0 }
 #result:empty,[hidden] { display:none }
 details { color:#ffd9a0; text-align:left; overflow-wrap:anywhere }
 summary { cursor:pointer }

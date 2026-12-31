@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, intersect, loadingIndicator, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
-import { decode } from '../public/stereo-webxr/decode.js';
+import { capture, center, decodeSize, fit, intersect, loadingIndicator, minificationPolicy, screenSize, stepDistance, workspaceSize } from '../public/stereo-webxr/geometry.js';
+import { createScratch, decode } from '../public/stereo-webxr/decode.js';
 import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
 import { photo } from './fixtures.js';
@@ -17,6 +17,28 @@ test('physical screen contains arbitrary full-eye aspect ratios', () => {
   near(screenSize(7680,2160).width,3.810);
   near(screenSize(7680,2160).height,2.143);
   assert.deepEqual(screenSize(1600,1600),size(1.25,2.5));
+});
+
+test('workspace grows to fit and never combines dimensions beyond 48 MP', () => {
+  const initial = size(6000,3000);
+  assert.equal(workspaceSize(initial,size(4000,2500)),initial);
+  assert.deepEqual(workspaceSize(initial,size(8000,2700)),size(8000,3000));
+  assert.deepEqual(workspaceSize(size(12000,4000),size(4000,9000)),size(4000,9000));
+});
+
+test('one WASM arena and one output backing store survive alternating dimensions', async () => {
+  const scan = createScratch(module);
+  const inputs = await Promise.all([photo('large.jpg',640,330),photo('small.jpg',200,145,true)]
+    .map(async file=>new Uint8Array(await file.arrayBuffer())));
+  const limits=[480,300];
+  const references=inputs.map(input=>new Uint8Array(decode(input.buffer,module,limits).pixels));
+  const initial=scan(inputs[0],limits);
+  for(let i=0;i<64;i++) {
+    const result=scan(inputs[i%2],limits,initial.pixels);
+    assert.equal(result.pixels,initial.pixels);
+    assert.equal(result.wasmBytes,initial.wasmBytes);
+    assert.deepEqual(new Uint8Array(result.pixels,0,references[i%2].length),references[i%2]);
+  }
 });
 
 test('packed output policy, filter boundary and independent viewport fit', () => {
@@ -37,10 +59,10 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   const head = pose(), anchor = capture(head);
   head.matrix[12] = 1;
   assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
-  assert.equal(intersect(anchor,pose(.085,1.06)).direction,1);
-  assert.equal(intersect(anchor,pose(-.085,1.06)).direction,-1);
-  assert.equal(intersect(anchor,pose(0,1.06)).direction,0);
-  assert.equal(intersect(anchor,pose(0,1.06,-1)),null);
+  assert.equal(intersect(anchor,pose(.085,.82)).direction,1);
+  assert.equal(intersect(anchor,pose(-.085,.82)).direction,-1);
+  assert.equal(intersect(anchor,pose(0,.82)).direction,0);
+  assert.equal(intersect(anchor,pose(0,.82,-1)),null);
   assert.equal(intersect(anchor,pose(.085,1.32)),null);
   for(const distance of [1,3,8]) {
     const {position,size}=loadingIndicator(anchor,distance);

@@ -6,10 +6,10 @@
 
 1. Choose **Add SBS photos or ZIPs**. Each JPEG must be an upright, already aligned, full-width side-by-side pair with the left view first. Each half keeps all rows and square pixels. A 6000 × 3000 photo produces two square views.
 2. Select any mix of JPEGs and ZIPs. **Browse all file types** helps when the picker hides archives. Add more batches to append them. The count reports eligible entries. JPEG validation happens on demand. Reloading clears the list.
-3. Choose **Enter VR**, facing where you want the photograph. The screen stays put as you move. Recenter with the Quest system to capture a new anchor.
+3. For less memory use, check **Lower memory** to limit each eye to 2048 × 2048 while preserving aspect ratio. Leave it unchecked for the original 48 MP packed policy. Choose **Enter VR**, facing where you want the photograph. The screen stays put as you move. Recenter with the Quest system to capture a new anchor.
 4. On the right controller, **A** advances and **B** goes back. Both wrap. Aim either controller at **−** or **+** and select to move the screen nearer or farther in 0.2 m steps. It starts at 3 m and stays within 1–8 m. Use the Quest menu to exit. Re-entering preserves the album and cursor.
 
-The controls sit about 31° below your initial line of sight. They fade out completely when idle. Aim at the lower panel or change photos to bring them back. A rotating ring just above the photo center indicates loading. The previous good photo stays visible during decoding and GPU upload.
+The controls sit about 41° below your initial line of sight. They fade out completely when idle. Aim at the lower panel or change photos to bring them back. A rotating ring just above the photo center indicates loading. The previous good photo stays visible during decoding and GPU upload.
 
 A bad image leaves the previous good photo visible. The counter tracks your position, including failed entries. Press A or B again to continue. The page keeps up to 50 recent warnings until reload.
 
@@ -23,7 +23,7 @@ All photo processing runs on your device. The server delivers static files only.
 - The output target is the original packed size through 48,000,000 pixels inclusive. Larger images use an even-width proportional fit. A local WebAssembly build of IJG JPEG reads native scanlines. Horizontal and vertical Lanczos3 passes normalize clipped taps separately per eye, using a ring of filtered rows. Known hardware limits are combined before filtering. A later retry starts again from the JPEG.
 - Original sizes through 24,000,000 pixels per eye use independent trilinear mip chains. Larger inputs use bilinear filtering without mipmaps. A failed mip allocation retries bilinear at the same size first. The XR compositor controls final sampling.
 - Physical size uses the original per-eye aspect inside a 3.81 × 2.5 m box. Distance only changes the transform. Two source textures feed a dynamic stereo quad. A transparent projection layer draws controls. The active image and one replacement are the only photo resources needed. Navigation cancels stale requests.
-- The decoder writes 32-row strips into a single transferable RGBA buffer. One worker handles successive photos with fresh WASM instances. It restarts after 32 loads or 96 MiB of cumulative input and WASM allocation, whichever comes first, and stops on cancellation, failure or exit. The viewer submits up to 8 MiB of photo pixels per XR frame and releases the buffer when complete or cancelled. The 0.7 scale factor applies only to the controls projection.
+- The decoder writes 32-row strips into a single transferable RGBA buffer. A session reuses one worker and WebAssembly instance across successful loads. The decoder rewinds its scratch arena for each image, growing only as needed. A failed decode discards the instance. ZIP extraction streams into reusable JPEG storage. The viewer submits up to 8 MiB of photo pixels per XR frame, then transfers the decoded buffer back to the worker for reuse. Two GPU texture pairs alternate between display and upload. The stereo quad grows when necessary, up to the packed limit. For smaller images, the viewer clears unused space and adjusts the quad dimensions to keep the visible photograph centered at the original physical size. The worker and GPU slots are released on exit. The 0.7 scale factor applies only to the controls projection.
 - A 48 MP pair needs 192 MB for one RGBA8 copy. Decoder memory, a transferable output buffer, GPU storage, mipmaps and XR swapchains can overlap. The decoder has a 512 MiB WASM ceiling per instance and a 128 MiB filtered-row limit. Very large progressive images may also need full coefficient storage. Memory or device limits can force a reduction or prevent a decode. An in-view notice explains fallback. Browser logs show original, requested decode, upload and per-eye layer dimensions without names.
 - There is no app-level 100-photo cap. A headset picker can still limit selections. Compare the received count with your selection, append more batches, or use a ZIP.
 
@@ -42,6 +42,8 @@ Open [the local directory](http://127.0.0.1:8791/stereo-webxr). A non-XR browser
 ```sh
 npm run test:browser
 STRESS=500 npm run test:browser
+python3 tests/quest-fixture.py
+QUEST_ALBUM=1 npm run test:browser
 python3 tests/large.py
 node tests/large.js
 node tests/live.js

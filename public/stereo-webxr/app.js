@@ -10,7 +10,7 @@ let cursor = 0, gl, busy = false, ready = false;
 const plural = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
 
 function update() {
-  get('add').disabled = get('all').disabled = busy;
+  get('add').disabled = get('all').disabled = get('lowMemory').disabled = busy;
   get('count').value = plural(album.items.length, 'photo');
   enter.disabled = busy || !ready || !album.items.length;
 }
@@ -78,7 +78,7 @@ enter.onclick = async () => {
       busy = false;
       support.textContent = reason || 'Album saved until you reload this page.';
       update();
-    }, report);
+    }, report, get('lowMemory').checked);
   } catch (error) {
     busy = false;
     support.textContent = 'Could not enter VR. Check permissions and WebXR Layers support. ' + error.message;

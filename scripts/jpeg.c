@@ -1,10 +1,11 @@
-// One WASM instance per photo. Memory is reclaimed with its decode worker.
+// One serial scratch arena per decode worker. No pointers survive reserve().
 // Based in part on the work of the Independent JPEG Group.
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include "jpeglib.h"
 #include "jerror.h"
+#include "jmemsys.h"
 
 __attribute__((import_module("env"), import_name("fail"), noreturn))
 void fail(int code);
@@ -12,11 +13,37 @@ __attribute__((import_module("env"), import_name("emitRows")))
 void emit_rows(unsigned char *pixels, int y, int rows, int stride);
 static void fatal(j_common_ptr c) { fail(c->err->msg_code == JERR_OUT_OF_MEMORY ? 2 : 1); }
 static void warning(j_common_ptr c, int level) { if (level < 0) fail(1); }
+// Grow beyond the initial data/stack pages. IJG pools, the JPEG input,
+// resampling tables and the row ring all rewind together between images.
+static size_t base, cursor, end;
 static void *alloc(size_t bytes) {
-    void *p = malloc(bytes);
-    if (!p) fail(2);
-    return p;
+    if (bytes > 536870912u - cursor) fail(2);
+    size_t start = cursor;
+    cursor = (cursor + bytes + 15u) & ~15u;
+    if (cursor > end) {
+        size_t pages = (cursor - end + 65535u) >> 16;
+        if (__builtin_wasm_memory_grow(0, pages) != (end >> 16)) fail(2);
+        end += pages << 16;
+    }
+    return (void *)start;
 }
+
+void *reserve(size_t bytes) {
+    if (!base) base = end = __builtin_wasm_memory_size(0) << 16;
+    cursor = base;
+    return alloc(bytes);
+}
+
+// IJG's system memory hooks. Freeing an individual pool is unnecessary
+// because an instance handles only one complete decode at a time.
+void *jpeg_get_small(j_common_ptr c, size_t n) { return alloc(n); }
+void *jpeg_get_large(j_common_ptr c, size_t n) { return alloc(n); }
+void jpeg_free_small(j_common_ptr c, void *p, size_t n) {}
+void jpeg_free_large(j_common_ptr c, void *p, size_t n) {}
+long jpeg_mem_init(j_common_ptr c) { return 0; }
+void jpeg_mem_term(j_common_ptr c) {}
+long jpeg_mem_available(j_common_ptr c, long min, long max, long used) { return max; }
+void jpeg_open_backing_store(j_common_ptr c, backing_store_ptr info, long bytes) { fail(2); }
 
 typedef struct { int start, count; float *weights; } Span;
 static double sinc(double x) {

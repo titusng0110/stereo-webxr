@@ -49,7 +49,7 @@ try {
   const chart = await page.evaluate(async () => {
     const { Album } = await import('./album.js');
     const { loadPhoto } = await import('./decode.js');
-    const { renderer, upload, viewports } = await import('./gl.js');
+    const { renderer, upload, beginUpload, viewports } = await import('./gl.js');
     const album = new Album();
     const result = await album.add([...document.querySelector('#test').files]);
     const signal = new AbortController().signal;
@@ -129,6 +129,27 @@ try {
           throw Error('Pixel mismatch at '+x+','+y);
       }
     }
+    // Reuse the chart's larger backing textures for a small red/blue test
+    // pair. Neither eye may sample old chart pixels from unused storage.
+    const smaller = beginUpload(gl,loose,image.size,pair).step();
+    if (smaller.textures[0] !== pair.textures[0] || smaller.textures[1] !== pair.textures[1])
+      throw Error('Texture storage not reused');
+    draw.photo(subs,viewports(...subs,image.size),smaller.textures,loose.size,image.size);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,colorTexture,0);
+    gl.readPixels(0,0,2048,1024,gl.RGBA,gl.UNSIGNED_BYTE,read);
+    for (let eye=0;eye<2;eye++) {
+      const w=loose.size.width/2,h=loose.size.height;
+      for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+        const src=4*((eye*h+h-1-y)*w+x);
+        const dst=4*((512-h/2+y)*2048+eye*1024+512-w/2+x);
+        for(let c=0;c<4;c++) if(Math.abs(a[src+c]-read[dst+c])>1)
+          throw Error('Stale pixel in reused texture');
+      }
+      if(read[eye*4096+3]!==0) throw Error('Uncleared margin');
+    }
+    gl.deleteFramebuffer(fbo);
     draw.destroy();
     await album.dispose();
     return await new Promise(resolve=>{
@@ -139,6 +160,21 @@ try {
   });
   await writeFile('test-results/eye-chart.jpg',Buffer.from(chart,'base64'));
   console.log("Simulated XR lifecycle", await page.evaluate(exerciseSession));
+  if (process.env.QUEST_ALBUM) {
+    await page.evaluate(()=>{
+      const input = document.createElement('input');
+      input.type='file';input.id='large';
+      input.dataset.low = 'no';
+      document.body.append(input);
+    });
+    await page.locator('#large').setInputFiles('test-results/quest.zip');
+    for (const low of ['no','yes']) {
+      await page.locator('#large').evaluate((input,value)=>input.dataset.low=value,low);
+      const count = Number(low==='no' ? process.env.NATIVE_COUNT || 31 : process.env.LOW_COUNT || 31);
+      console.log('Quest ZIP, lower memory '+low,await page.evaluate(exerciseSession,count));
+    }
+    await page.locator('#large').evaluate(input=>input.remove());
+  }
   if (process.env.STRESS) console.log('Navigation stress', await page.evaluate(exerciseSession,Number(process.env.STRESS)));
   assert.deepEqual(errors,[]);
   for(const [method,request] of requests) {

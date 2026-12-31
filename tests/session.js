@@ -4,7 +4,8 @@ export async function exerciseSession(stressCount = 0) {
   const { run } = await import('./xr.js');
   const { Album } = await import('./album.js');
   const album = new Album();
-  await album.add([...document.querySelector('#test').files]);
+  const largeInput = document.querySelector('#large');
+  await album.add([...(largeInput ?? document.querySelector('#test')).files]);
   const gl = document.createElement('canvas').getContext('webgl2');
   let uploads = 0, copies = 0, creates = 0, releases = 0, errors = [], exit;
   const check = (ok, text) => { if (!ok) throw Error(text+' '+JSON.stringify({errors,exit,creates,releases,uploads})); };
@@ -84,7 +85,7 @@ export async function exerciseSession(stressCount = 0) {
   let head = null;
   const frame = {
     getViewerPose:()=>head && {views, transform:head},
-    getPose:()=>({transform:new XRRigidTransform({x:.085,y:-.54})}),
+    getPose:()=>({transform:new XRRigidTransform({x:.085,y:-.78})}),
   };
   const tick = () => {
     if (session.pending) { session.renderState=session.pending; session.pending=null; }
@@ -93,7 +94,7 @@ export async function exerciseSession(stressCount = 0) {
     check(viewReads-before===(head?2:0),'Projection acquired more than once');
   };
   async function until(predicate) {
-    for(let i=0;i<200 && !predicate();i++) {
+    for(let i=0;i<600 && !predicate();i++) {
       await new Promise(r=>setTimeout(r,10));
       tick();
       check(!exit,'Unexpected exit');
@@ -106,13 +107,16 @@ export async function exerciseSession(stressCount = 0) {
   const canvas = new OffscreenCanvas(128,64); canvas.getContext('2d'); const blob = await canvas.convertToBlob({type:'image/jpeg'});
   const other = {name:'another.jpg',readBlob:async()=>blob};
   const items = [album.items[0],bad,album.items[1],other,slow];
-  const start = index => run(session,gl,items,index,(i,reason)=>{exit={i,reason};},e=>errors.push(e));
+  const start = index => run(session,gl,items,index,(i,reason)=>{exit={i,reason};},e=>errors.push(e),
+    largeInput?.dataset.low==='yes');
   if (stressCount) {
     const live = {}, peak = {};
+    let allocations=0, warmAllocations=0, outputAllocs=0, wasmPeak=0, inputPeak=0;
     for (const type of ['Texture','Program','Framebuffer']) {
       const create = gl['create'+type].bind(gl), remove = gl['delete'+type].bind(gl);
       live[type] = peak[type] = 0;
       gl['create'+type] = (...args) => {
+        if (type==='Texture') allocations++;
         peak[type] = Math.max(peak[type], ++live[type]);
         return create(...args);
       };
@@ -128,6 +132,9 @@ export async function exerciseSession(stressCount = 0) {
         workers++;
         maxDecoders = Math.max(maxDecoders, ++decoderCount);
         this.addEventListener('message', ({data}) => {
+          if(!data.reusedPixels) outputAllocs++;
+          wasmPeak = Math.max(wasmPeak,data.wasmBytes);
+          inputPeak = Math.max(inputPeak,data.input?.byteLength || 0);
           lastBuffer = data.pixels;
           delivered++;
         });
@@ -142,7 +149,10 @@ export async function exerciseSession(stressCount = 0) {
     const big = await large.convertToBlob({type:'image/jpeg'});
     const group = [album.items[0],album.items[1],other,other];
     items.length=0;
-    for (let i=0;i<20;i++) items.push(i===19 ? {name:'big.jpg',readBlob:async()=>big} : group[i%4]);
+    if (largeInput) {
+      check(album.items.length===31,'Expected a 31-entry ZIP');
+      items.push(...album.items);
+    } else for (let i=0;i<20;i++) items.push(i===19 ? {name:'big.jpg',readBlob:async()=>big} : group[i%4]);
     source.gamepad.buttons[4]={pressed:false};
     head = identity;
     await start(0);
@@ -150,16 +160,25 @@ export async function exerciseSession(stressCount = 0) {
       if (i) next();
       await until(()=>delivered===i+1 && lastBuffer?.byteLength===0);
       tick(); tick();
-      check(live.Texture===5 && live.Program===1 && live.Framebuffer===1,
+      check(live.Texture===(i ? 7 : 5) && live.Program===1 && live.Framebuffer===1,
         'Unexpected steady state at '+i+' '+JSON.stringify(live));
       check(decoderCount<=1 && creates-releases===1,'Worker or layer retained');
+      if(i===(largeInput ? 7 : 21)) warmAllocations=allocations;
+      if(largeInput) {
+        const layer = session.renderState.layers[0];
+        if(largeInput.dataset.low==='yes') check(layer.viewPixelWidth<=2048,'Low memory cap');
+        else check(layer.viewPixelWidth===(i<5?3000:4000),'Native photo size');
+      }
     }
     await session.end();
     window.Worker = Worker;
     check(decoderCount===0 && Object.values(live).every(n=>n===0) && releases===creates+1,'Resources left on exit');
     check(peak.Texture<=8 && maxDecoders===1 && !errors.length,'Resource peak');
     await album.dispose();
-    return {delivered,workers,creates,releases,peak,live,maxDecoders};
+    if (warmAllocations) check(warmAllocations===allocations,'Allocated after warmup');
+    check(workers===1 && outputAllocs<=3,'Decoder scratch storage was not reused');
+    return {delivered,workers,creates,releases,peak,live,maxDecoders,outputAllocs,
+      wasmPeak,inputPeak,allocations,warmAllocations};
   }
   await start(0);
   tick();
@@ -177,10 +196,10 @@ export async function exerciseSession(stressCount = 0) {
     session.renderState.layers.at(-1).colorTexture, 0);
   for (const offset of [0,256]) {
     const rgba = new Uint8Array(4);
-    // Identity view/projection maps the panel center to (128,59).
-    gl.readPixels(offset+128,59,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    // Identity view/projection maps the panel center to (128,28).
+    gl.readPixels(offset+128,28,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing panel pixels');
-    gl.readPixels(offset+128,92,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+128,59,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Old panel position still blocked');
     gl.readPixels(offset+128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>190,'Missing loading spinner above center');

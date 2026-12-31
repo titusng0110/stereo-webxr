@@ -47,7 +47,17 @@ export function center({ position, fx, fz }, distance, drop = 0) {
 
 export const panel = { width: .62, height: .21, offset: .085, side: .075 };
 
-export const panelCenter = anchor => center(anchor, .9, .54);
+export const panelCenter = anchor => center(anchor, .9, .78);
+
+// Grow the current allocation only when the active image no longer fits.
+// Don't combine opposite aspect ratios into a workspace over the pixel cap.
+export function workspaceSize(previous, size, budget = cap) {
+  if (!previous) return size;
+  if (previous.width >= size.width && previous.height >= size.height) return previous;
+  const width = Math.max(previous.width, size.width);
+  const height = Math.max(previous.height, size.height);
+  return width * height <= budget ? { width, height } : size;
+}
 
 // Stay just in front of the photo with a constant apparent size at 1–8 m.
 export function loadingIndicator(anchor, distance) {

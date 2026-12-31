@@ -11,9 +11,9 @@ cp jconfig.txt jconfig.h
 out="$root/public/stereo-webxr/vendor"
 cp README "$out/jpeg-README.txt"
 zig cc -target wasm32-wasi -O3 -DNDEBUG -mexec-model=reactor -I. \
-  -Wl,--export=malloc -Wl,--export=decode -Wl,-z,stack-size=1048576 \
+  -Wl,--export=reserve -Wl,--export=decode -Wl,-z,stack-size=1048576 \
   -Wl,--max-memory=536870912 -Wl,--strip-all \
-  "$root/scripts/jpeg.c" jaricom.c jcomapi.c jutils.c jerror.c jmemmgr.c jmemnobs.c \
+  "$root/scripts/jpeg.c" jaricom.c jcomapi.c jutils.c jerror.c jmemmgr.c \
   jdapimin.c jdapistd.c jdarith.c jdatasrc.c jdmaster.c jdinput.c jdmarker.c \
   jdhuff.c jdmainct.c jdcoefct.c jdpostct.c jddctmgr.c jidctfst.c jidctflt.c \
   jidctint.c jdsample.c jdcolor.c jquant1.c jquant2.c jdmerge.c -o "$out/jpeg.wasm"

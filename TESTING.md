@@ -1,5 +1,26 @@
 # Stereo release verification
 
+## Scratch-buffer release
+
+The previous build still caused headset-wide stuttering after about ten photos on a Quest 3. Counting live objects did not measure how often they were allocated and discarded. This revision tracks cumulative allocations as well.
+
+The generated local ZIP was 151,650,366 bytes with 31 JPEGs of 6000 × 3000 and 8000 × 3000 pixels. Individual files were about 4.6–6.2 MB. In Chrome, with real WebGL and a simulated XR runtime, two complete passes at native size produced these counts. The lower-memory comparison used one complete pass.
+
+| Metric | Native | Lower memory |
+| --- | ---: | ---: |
+| Photo loads | 62 | 31 |
+| Decoder workers | 1 | 1 |
+| Decoded output buffers allocated | 2 | 1 |
+| Stereo quad allocations | 2 | 1 |
+| Total texture creations through photo 8 | 12 | 7 |
+| Additional texture creations after photo 8 | 0 | 0 |
+| Peak WASM linear memory in bytes | 8,781,824 | 9,109,504 |
+| Tracked GL objects left after session exit | 0 | 0 |
+
+Texture counts include simulated compositor targets. A separate 200-load mixed-size test passed with one worker. The chart test checked that a smaller image reused the larger GPU storage, preserved the correct pixels in each eye and cleared the margins. Both eyes showed the controls 78 cm below the initial eye position. All 23 Node tests passed, including repeated WASM arena rewinds with alternating sizes. Eight large JPEG decodes also passed. These checks do not measure the Quest browser's internal allocations, compositor memory, frame timing or headset stability.
+
+All 16 published files matched the local viewer.
+
 ## Album performance and VR controls
 
 The user confirmed the previous viewport fix on Quest 3 and reported progressive lag during browsing. The revised build passed 21 Node tests, including incremental upload cancellation, row offsets, the 8 MiB per-frame transfer budget and controller hits at the new position. All eight large JPEG runs passed, including a check on every output row of each eye. The 12000 × 4000 baseline JPEG used 4,063,232 bytes of WASM linear memory plus a single 192,000,000-byte output buffer. This excludes file input, GPU allocations and browser overhead.

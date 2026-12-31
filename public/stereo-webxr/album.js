@@ -21,7 +21,7 @@ function validateEntry(e, size) {
 
 // zip.js validates local headers, offsets, output length and CRC. Enforce the
 // allocation budget independently, including against false directory sizes.
-async function extract(entry, signal) {
+async function extract(entry, signal, target) {
   signal?.throwIfAborted();
   let bytes = 0;
   const parts = [];
@@ -30,13 +30,14 @@ async function extract(entry, signal) {
       signal?.throwIfAborted();
       bytes += chunk.byteLength;
       if (bytes > Math.min(byteLimit, entry.uncompressedSize)) throw Error('Invalid expanded size');
-      parts.push(chunk);
+      if (target) target.set(chunk, bytes - chunk.byteLength);
+      else parts.push(chunk);
     },
   });
   await entry.getData(sink, { checkSignature: true, signal });
   signal?.throwIfAborted();
   if (bytes !== entry.uncompressedSize) throw Error('Truncated ZIP entry');
-  return new Blob(parts, { type: 'image/jpeg' });
+  if (!target) return new Blob(parts, { type: 'image/jpeg' });
 }
 
 export class Album {
@@ -57,10 +58,20 @@ export class Album {
           errors.push(file.name + ' — Empty or over 128 MiB');
           continue;
         }
-        this.items.push({ id, name: file.name, async readBlob(signal) {
-          signal?.throwIfAborted();
-          return file;
-        } });
+        this.items.push({
+          id, name: file.name, bytes: file.size,
+          async readBlob(signal) {
+            signal?.throwIfAborted();
+            return file;
+          },
+          async readInto(target, signal) {
+            let offset = 0;
+            await file.stream().pipeTo(new WritableStream({
+              write(chunk) { target.set(chunk,offset); offset += chunk.byteLength; },
+            }), {signal});
+            if (offset !== file.size) throw Error('Truncated JPEG');
+          },
+        });
         loose++;
       } else if (/\.zip$/i.test(file.name)) {
         const reader = new ZipReader(new BlobReader(file));
@@ -73,7 +84,11 @@ export class Album {
             const name = file.name + ' / ' + path;
             const reason = validateEntry(entry, file.size);
             if (reason) errors.push(name + ' — ' + reason);
-            else group.push({ id: id + '-' + ordinal, name, path, readBlob: signal => extract(entry, signal) });
+            else group.push({
+              id: id + '-' + ordinal, name, path, bytes: entry.uncompressedSize,
+              readBlob: signal => extract(entry, signal),
+              readInto: (target, signal) => extract(entry, signal, target),
+            });
             ordinal++;
           }
           if (!group.length) throw Error('No eligible JPEGs');
@@ -116,7 +131,9 @@ export class Playlist {
 
   request() {
     this.generation++;
-    this.abort?.abort();
+    // Cancel extraction immediately. If the synchronous WASM decode has
+    // started, recover its buffers before serving the latest cursor.
+    this.abort?.abort('superseded');
     if (this.pending) this.release(this.pending);
     this.pending = null;
     if (!this.running) this.drain();

@@ -1,5 +1,5 @@
 import { Playlist } from './album.js';
-import { capture, center, fit, intersect, loadingIndicator, panelCenter, screenSize, stepDistance } from './geometry.js';
+import { capture, center, fit, intersect, loadingIndicator, panelCenter, screenSize, stepDistance, workspaceSize } from './geometry.js';
 import { PhotoDecoder } from './decode.js';
 import { beginUpload, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
 
@@ -9,7 +9,10 @@ export const touch = source => source.targetRayMode === 'tracked-pointer' &&
 export class Buttons {
   reset() { this.source = null; this.a = this.b = false; }
   poll(sources) {
-    const right = Array.from(sources).find(s => s.handedness === 'right' && touch(s));
+    let right;
+    for (const source of sources) {
+      if (source.handedness === 'right' && touch(source)) { right = source; break; }
+    }
     const changed = right !== this.source;
     this.source = right;
     const buttons = right?.gamepad?.buttons;
@@ -26,17 +29,10 @@ const same = (a,b) => a.width === b.width && a.height === b.height;
 const format = s => s.width + '×' + s.height;
 const destroy = layer => { try { layer?.destroy(); } catch { /* already invalid on session end */ } };
 
-function releasePixels(image) {
-  image.task?.cancel();
-  image.task = null;
-  // No GPU command reads client memory after texSubImage2D returns.
-  // Detach immediately on browsers that support ArrayBuffer.transfer.
-  image.pixels?.transfer?.(0);
-  image.pixels = null;
-}
-
-export async function run(session, gl, items, initial, onExit, report) {
+export async function run(session, gl, items, initial, onExit, report, lowMemory = false) {
   let space, binding, overlay, draw, anchor, panelMatrix, current, candidate;
+  let spare;
+  const subs = [{viewport:{}},{viewport:{}}], portScratch = [{},{}], projectionSubs = [];
   let spinner, frameId, lastDimensions;
   let dm = 30, lastActive = performance.now(), until = 0, message = '';
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
@@ -60,6 +56,20 @@ export async function run(session, gl, items, initial, onExit, report) {
   const max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
   const decoder = new PhotoDecoder();
+  // Two slots alternate between display and upload. Never write to the
+  // displayed pair, even if the user cancels a partly uploaded replacement.
+  function park(pair) {
+    if (!pair) return;
+    if (ended || closing) return release(pair);
+    release(spare);
+    const { textures, capacity, mips } = pair;
+    spare = { textures, capacity, mips };
+  }
+  function releasePixels(image) {
+    if (image.task) park(image.task.take());
+    image.task = null;
+    decoder.recycle(image);
+  }
   const list = new Playlist(items, initial, (item, signal) => decoder.load(item, signal, limits), failed, releasePixels);
   const active = layer => session.renderState.layers?.includes(layer);
   const submit = layer => session.updateRenderState({ layers: layer ? [layer, overlay] : [overlay] });
@@ -72,7 +82,7 @@ export async function run(session, gl, items, initial, onExit, report) {
   }
   function discard() {
     if (!candidate) return;
-    release(candidate);
+    park(candidate);
     if (candidate.layer !== current?.layer) {
       submit(current?.layer);
       retired.add(candidate.layer);
@@ -81,7 +91,8 @@ export async function run(session, gl, items, initial, onExit, report) {
   }
   function request(delta = 0) {
     discard();
-    limits = [Math.min(max,viewport[0]), Math.min(max,viewport[1])];
+    limits = [Math.min(max,viewport[0],lowMemory ? 4096 : max),
+              Math.min(max,viewport[1],lowMemory ? 2048 : max)];
     retries = 0;
     quality = '';
     if (delta) list.move(delta);
@@ -107,10 +118,14 @@ export async function run(session, gl, items, initial, onExit, report) {
   function allocate(image) {
     const { size, w, h, decoded } = image;
     if (image.reduced) quality = 'Decoder memory limit';
-    if (!same(decoded, size) && !quality)
+    if (!same(decoded, size) && !quality && !lowMemory)
       quality = decoded.width > max || decoded.height > max ? 'Texture limit' : 'Viewport limit';
 
-    image.task ??= beginUpload(gl, image);
+    if (!image.task) {
+      const capacity = retries ? size : workspaceSize(current?.capacity, size);
+      image.task = beginUpload(gl, image, capacity, spare);
+      spare = null;
+    }
     let pair;
     try { pair = image.task.step(); }
     catch (error) {
@@ -120,15 +135,20 @@ export async function run(session, gl, items, initial, onExit, report) {
     }
     if (!pair) return;
     image.task = null;
+    const { capacity } = pair;
     const metrics = screenSize(w,h);
+    // Empty margins belong to the scratch target only. Compensate for them
+    // in world space so smaller images retain their exact physical size.
+    metrics.width *= capacity.width / size.width;
+    metrics.height *= capacity.height / size.height;
     let layer;
     try {
-      if (current && same(current.size, size)) layer = current.layer;
+      if (current && same(current.capacity, capacity)) layer = current.layer;
       else {
         layer = binding.createQuadLayer({
           space, transform: transform(), ...metrics, layout: 'stereo-left-right',
           textureType: 'texture', isStatic: false,
-          viewPixelWidth: size.width/2, viewPixelHeight: size.height,
+          viewPixelWidth: capacity.width/2, viewPixelHeight: capacity.height,
         });
         if (layer.layout !== 'stereo-left-right') throw Error('Stereo quad layout unavailable');
         afterXR('quad creation');
@@ -150,21 +170,21 @@ export async function run(session, gl, items, initial, onExit, report) {
     // waits for the runtime to activate the next render state.
     const image = candidate && active(candidate.layer) ? candidate : current;
     if (!image || !active(image.layer)) return;
-    const { layer, size, metrics } = image;
-    const subs = ['left','right'].map(eye => quadSubImage(binding, layer, frame, eye));
+    const { layer, size, capacity, metrics } = image;
+    quadSubImage(binding, layer, frame, 'left', subs[0]);
+    quadSubImage(binding, layer, frame, 'right', subs[1]);
     afterXR('quad subimages');
-    const ports = viewports(...subs, size, layer);
-    const actual = { width: 2*ports[0].width, height: ports[0].height };
-    if (actual.width < size.width || actual.height < size.height) {
+    const ports = viewports(subs[0], subs[1], capacity, layer, portScratch);
+    if (2*ports[0].width < capacity.width || ports[0].height < capacity.height) {
       if (!candidate) throw Error('XR viewport changed');
       discard();
-      return retry(size, 'Runtime resolution limit', fit(size, actual.width, actual.height));
+      return retry(size, 'Runtime resolution limit', fit(size, 2*ports[0].width, ports[0].height));
     }
-    draw.photo(subs, ports, image.textures);
+    draw.photo(subs, ports, image.textures, size, capacity);
     if (image !== candidate) return;
     layer.width = metrics.width;
     layer.height = metrics.height;
-    release(current);
+    park(current);
     if (current && current.layer !== layer) retired.add(current.layer);
     current = candidate;
     candidate = null;
@@ -207,18 +227,23 @@ export async function run(session, gl, items, initial, onExit, report) {
     for (const layer of retired) {
       if (!active(layer)) { destroy(layer); retired.delete(layer); }
     }
-    const sources = Array.from(session.inputSources);
+    const sources = session.inputSources;
     const delta = buttons.poll(sources);
     if (delta && items.length > 1) request(delta);
-    const hits = sources.map(s => pointer(frame,s));
-    const hit = hits.find(p => p?.direction) ?? hits.find(Boolean);
+    let hit;
+    for (const source of sources) {
+      const point = pointer(frame,source);
+      if (!hit || point?.direction) hit = point;
+      if (hit?.direction) break;
+    }
     const now = performance.now();
     if (hit || delta) lastActive = now;
     // Acquire each projection view only once, before any app drawing.
-    const subs = Array.from(pose.views, v => binding.getViewSubImage(overlay,v));
+    for (let i=0;i<pose.views.length;i++)
+      projectionSubs[i] = binding.getViewSubImage(overlay,pose.views[i]);
     afterXR('projection subimages');
-    if (!projectionSize && subs.length >= 2) {
-      const ports = subs.map(sub => sub.viewport);
+    if (!projectionSize && projectionSubs.length >= 2) {
+      const ports = projectionSubs.map(sub => sub.viewport);
       projectionSize = [2*Math.min(...ports.map(v => v.width)), Math.min(...ports.map(v => v.height))];
     }
     if (list.pending) {
@@ -231,7 +256,7 @@ export async function run(session, gl, items, initial, onExit, report) {
     present(frame);
     const loading = list.running || list.pending || candidate;
     spinner.phase = (now % 950) / 950;
-    draw.controls(pose.views, subs, panelMatrix, hit,
+    draw.controls(pose.views, projectionSubs, panelMatrix, hit,
       now < until ? 1 : Math.max(0, Math.min(1, 1 - (now-lastActive-2200)/900)), {
         dm, hover: hit?.direction, count: (list.cursor+1) + ' / ' + items.length,
         message: now < until ? message : '',
@@ -248,6 +273,8 @@ export async function run(session, gl, items, initial, onExit, report) {
     buttons.reset();
     release(candidate);
     release(current);
+    release(spare);
+    spare = null;
     for (const layer of new Set([...retired, current?.layer, candidate?.layer, overlay])) destroy(layer);
     retired.clear();
     current = candidate = overlay = null;
@@ -272,6 +299,10 @@ export async function run(session, gl, items, initial, onExit, report) {
       // A transient failure can occur before the first JPEG has decoded.
       if (++failures >= 3 || gl.isContextLost() || error.code === gl.OUT_OF_MEMORY)
         close('XR rendering failed — ' + error.message);
+    } finally {
+      // Keep the slots but never retain an XR-owned texture across frames.
+      subs[0].colorTexture = subs[1].colorTexture = null;
+      projectionSubs.length = 0;
     }
   }
 
