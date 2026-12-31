@@ -248,10 +248,18 @@ function paint(ctx, { dm, hover, count, message }) {
   ctx.fillText((dm/10).toFixed(1) + ' m', 0, -19);
   ctx.font = '28px sans-serif';
   ctx.fillText(count, 0, 35, 170);
+  const exitY = -panel.exitY * scale;
+  const highlighted = hover === 'exit';
+  box(0, exitY, panel.exitWidth * scale, panel.exitHeight * scale, 36,
+    highlighted ? '#fff' : '#20353dfc');
+  ctx.fillStyle = highlighted ? '#10231e' : '#f2f8f6';
+  ctx.font = 'bold 43px sans-serif';
+  ctx.fillText('Exit VR', 0, exitY + 2);
   if (message) {
-    box(0, 154, Math.min(width, ctx.measureText(message).width+100), 76, 30, '#0b151df0');
+    ctx.font = '28px sans-serif';
+    box(0, -154, Math.min(width, ctx.measureText(message).width+100), 76, 30, '#0b151df0');
     ctx.fillStyle = 'white';
-    ctx.fillText(message, 0, 154, width-40);
+    ctx.fillText(message, 0, -154, width-40);
   }
   ctx.restore();
 }
@@ -264,7 +272,7 @@ export function renderer(gl) {
     .map(key => [key, gl.getUniformLocation(shader, key)]));
   const fbo = gl.createFramebuffer();
   const ui = gl.createTexture();
-  const ctx = new OffscreenCanvas(1240, 420).getContext('2d', { willReadFrequently: true });
+  const ctx = new OffscreenCanvas(panel.width*2000, panel.height*2000).getContext('2d', { willReadFrequently: true });
   let last;
   // Both eyes usually share a single swapchain target. Keep it bound for
   // both draws to avoid a second framebuffer transition on tiled GPUs.
@@ -374,9 +382,11 @@ export function renderer(gl) {
         paint(ctx, info);
         // Use the same typed-array path as the photos. Avoid a browser
         // canvas-to-texture conversion while XR owns the swapchain.
-        // Navigation and hover only change the small central control strip.
-        const full = !last || info.message !== last.message;
-        const [x,y,width,height] = full ? [0,0,1240,420] : [350,114,540,192];
+        // Moving into or out of Exit VR also refreshes the lower row.
+        const full = !last || info.message !== last.message ||
+          (info.hover === 'exit') !== (last.hover === 'exit');
+        const [x,y,width,height] = full ? [0,0,ctx.canvas.width,ctx.canvas.height]
+          : [ctx.canvas.width/2-270,ctx.canvas.height/2-96,540,192];
         const pixels = ctx.getImageData(x,y,width,height).data;
         gl.bindTexture(gl.TEXTURE_2D, ui);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE,

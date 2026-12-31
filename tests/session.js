@@ -39,8 +39,9 @@ export async function exerciseSession(stressCount = 0) {
     };
   };
   window.XRRigidTransform = class {
-    constructor({x=0,y=0,z=0}={}) {
-      this.matrix = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1]);
+    constructor({x=0,y=0,z=0}={}, {y:q=0,w=1}={}) {
+      const c = 1-2*q*q, s = 2*q*w;
+      this.matrix = new Float32Array([c,0,-s,0,0,1,0,0,s,0,c,0,x,y,z,1]);
       this.position = {x,y,z};
     }
   };
@@ -83,9 +84,12 @@ export async function exerciseSession(stressCount = 0) {
   projection[10] = .1;
   const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:projection,transform:{inverse:identity}}));
   let head = null;
+  const angle = 50 * Math.PI/180;
+  const rotation = {y:-Math.sin(angle/2), w:Math.cos(angle/2)};
+  let ray = new XRRigidTransform({x:.085*Math.cos(angle), z:.085*Math.sin(angle)},rotation);
   const frame = {
     getViewerPose:()=>head && {views, transform:head},
-    getPose:()=>({transform:new XRRigidTransform({x:.085,y:-.78})}),
+    getPose:()=>({transform:ray}),
   };
   const tick = () => {
     if (session.pending) { session.renderState=session.pending; session.pending=null; }
@@ -196,12 +200,14 @@ export async function exerciseSession(stressCount = 0) {
     session.renderState.layers.at(-1).colorTexture, 0);
   for (const offset of [0,256]) {
     const rgba = new Uint8Array(4);
-    // Identity view/projection maps the panel center to (128,28).
-    gl.readPixels(offset+128,28,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    // Orthographic test projection puts the right panel at (216,128).
+    gl.readPixels(offset+216,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing panel pixels');
-    gl.readPixels(offset+128,59,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+216,116,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]>200,'Missing Exit VR button');
+    gl.readPixels(offset+128,28,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Old panel position still blocked');
-    gl.readPixels(offset+128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+128,147,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>190,'Missing loading spinner above center');
     gl.readPixels(offset+12,12,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Overlay hides the photograph');
@@ -210,16 +216,16 @@ export async function exerciseSession(stressCount = 0) {
   await until(()=>copies>0);
   gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
   const cleared = new Uint8Array(4);
-  gl.readPixels(128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
+  gl.readPixels(128,147,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
   check(cleared[3]===0,'Spinner still present after commit');
   gl.deleteFramebuffer(fbo);
   check(panelUploads>=1 && gl.getError()===gl.NO_ERROR,'Panel upload and XR boundary recovery');
   const first = session.renderState.layers[0];
-  check(first.transform.position.z===-3,'Initial transform');
+  check(first.transform.position.z===-3.8,'Initial transform');
   head = new XRRigidTransform({x:1});
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
   tick();
-  check(first.transform.position.z===-3.2 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
+  check(first.transform.position.z===-4 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
   space.dispatchEvent(new Event('reset'));
   tick();
   check(first.transform.position.x===1,'Reset');
@@ -244,7 +250,10 @@ export async function exerciseSession(stressCount = 0) {
   check(session.renderState.layers[0]===first && releases===1,'Smaller runtime retry');
   next();
   check(stale && !stale.signal.aborted,'Started pending load');
-  await session.end();
+  ray = new XRRigidTransform({x:1,y:-.09},rotation);
+  tick();
+  session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
+  check(exit?.reason==='','Exit VR did not return to the album');
   check(exit.i===4 && stale.signal.aborted && releases===3,'Clean end');
   stale.resolve(blob);
   exit=null;
@@ -252,6 +261,7 @@ export async function exerciseSession(stressCount = 0) {
   await until(()=>uploads===10);
   tick();
   check(session.renderState.layers[0].viewPixelWidth===64,'Reentry');
+  check(session.renderState.layers[0].transform.position.z===-3.8,'Reentry distance');
   gl.canvas.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
   check(exit.reason.includes('context lost') && releases===5,'Context loss cleanup');
   exit=null;

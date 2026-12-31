@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, intersect, loadingIndicator, minificationPolicy, screenSize, stepDistance, workspaceSize } from '../public/stereo-webxr/geometry.js';
+import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, panelPose, minificationPolicy, screenSize, stepDistance, workspaceSize } from '../public/stereo-webxr/geometry.js';
 import { createScratch, decode } from '../public/stereo-webxr/decode.js';
 import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
@@ -59,11 +59,13 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   const head = pose(), anchor = capture(head);
   head.matrix[12] = 1;
   assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
-  assert.equal(intersect(anchor,pose(.085,.82)).direction,1);
-  assert.equal(intersect(anchor,pose(-.085,.82)).direction,-1);
-  assert.equal(intersect(anchor,pose(0,.82)).direction,0);
-  assert.equal(intersect(anchor,pose(0,.82,-1)),null);
-  assert.equal(intersect(anchor,pose(.085,1.32)),null);
+  const controls = panelPose(anchor);
+  near(controls.position.x,.9*Math.sin(50*Math.PI/180));
+  near(controls.position.y,1.6);
+  near(controls.position.z,-.9*Math.cos(50*Math.PI/180));
+  assert.equal(intersect(controls,pose()),null);
+  assert.equal(lookingAtPanel(controls,pose()),false);
+  assert.equal(intersect(controls,pose(0,.82)),null);
   for(const distance of [1,3,8]) {
     const {position,size}=loadingIndicator(anchor,distance);
     assert.ok(position.y>1.6 && position.z>-distance);
@@ -71,12 +73,33 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   }
   const up = pose();
   up.matrix[10] = 0;
-  assert.equal(intersect(anchor,up),null);
+  assert.equal(intersect(controls,up),null);
   assert.equal(capture(up).fz,-1);
-  assert.equal(stepDistance(30,1),32);
-  assert.equal(stepDistance(32,-1),30);
+  assert.equal(stepDistance(38,1),40);
+  assert.equal(stepDistance(40,-1),38);
   assert.equal(stepDistance(10,-1),10);
   assert.equal(stepDistance(80,1),80);
+});
+
+test('panel faces the anchor 50 degrees to its right, including after a yaw reset', () => {
+  for (const start of [0, 90, -120, 170]) {
+    function ray(angle, dx=0, dy=0) {
+      const r = angle*Math.PI/180, c=Math.cos(r), s=Math.sin(r);
+      return {matrix:[c,0,s,0,0,1,0,0,-s,0,c,0,1+c*dx,1.6+dy,-2+s*dx,1]};
+    }
+    const controls=panelPose(capture(ray(start)));
+    const right=start+50;
+    assert.ok(lookingAtPanel(controls,ray(right)));
+    assert.ok(!lookingAtPanel(controls,ray(start)));
+    near(2*Math.atan2(controls.orientation.y,controls.orientation.w)*180/Math.PI,-right);
+    assert.equal(intersect(controls,ray(right,-.085)).action,-1);
+    assert.equal(intersect(controls,ray(right,.085)).action,1);
+    assert.equal(intersect(controls,ray(right)).action,0);
+    assert.equal(intersect(controls,ray(right,0,-.05)).action,0);
+    assert.equal(intersect(controls,ray(right,0,-.09)).action,'exit');
+    assert.equal(intersect(controls,ray(right,.08,-.09)).action,0);
+    assert.equal(intersect(controls,ray(right+180)),null);
+  }
 });
 
 test('Touch Plus right only, bounds, edges and reconnection', () => {

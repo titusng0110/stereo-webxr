@@ -45,9 +45,27 @@ export function center({ position, fx, fz }, distance, drop = 0) {
   return { x: position.x + distance * fx, y: position.y - drop, z: position.z + distance * fz };
 }
 
-export const panel = { width: .62, height: .21, offset: .085, side: .075 };
+export const panel = {
+  width: .62, height: .26, offset: .085, side: .075,
+  exitY: -.09, exitWidth: .14, exitHeight: .06,
+};
 
-export const panelCenter = anchor => center(anchor, .9, .78);
+// Rotate about the captured eye position. The panel faces the viewer and
+// stays fixed in the room until recentering, independently of the photo.
+export function panelPose(anchor) {
+  const yaw = Math.atan2(-anchor.fx, -anchor.fz) - 50 * Math.PI / 180;
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  return {
+    position: center({ position: anchor.position, fx, fz }, .9),
+    fx, fz,
+    orientation: { x: 0, y: Math.sin(yaw/2), z: 0, w: Math.cos(yaw/2) },
+  };
+}
+
+export function lookingAtPanel({ position: p }, { matrix: m }) {
+  const x = p.x - m[12], y = p.y - m[13], z = p.z - m[14];
+  return -(x*m[8] + y*m[9] + z*m[10]) > .96 * Math.hypot(x,y,z);
+}
 
 // Grow the current allocation only when the active image no longer fits.
 // Don't combine opposite aspect ratios into a workspace over the pixel cap.
@@ -65,9 +83,7 @@ export function loadingIndicator(anchor, distance) {
   return { position: center(anchor, depth, -.04 * depth), size: .072 * depth };
 }
 
-export function intersect(anchor, { matrix: m }) {
-  const p = panelCenter(anchor);
-  const { fx, fz } = anchor;
+export function intersect({ position: p, fx, fz }, { matrix: m }) {
   const forward = -fx*m[8] - fz*m[10];
   if (forward < 1e-5) return null;
   const t = ((p.x-m[12])*fx + (p.z-m[14])*fz) / forward;
@@ -76,5 +92,6 @@ export function intersect(anchor, { matrix: m }) {
   const y = m[13]-p.y-t*m[9];
   if (Math.abs(x) > panel.width/2 || Math.abs(y) > panel.height/2) return null;
   const hit = Math.abs(Math.abs(x)-panel.offset) <= panel.side/2 && Math.abs(y) <= panel.side/2;
-  return { x, y, direction: hit ? Math.sign(x) : 0 };
+  const exit = Math.abs(x) <= panel.exitWidth/2 && Math.abs(y-panel.exitY) <= panel.exitHeight/2;
+  return { x, y, action: exit ? 'exit' : hit ? Math.sign(x) : 0 };
 }

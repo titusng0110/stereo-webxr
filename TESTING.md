@@ -1,5 +1,11 @@
 # Stereo release verification
 
+## Right-side panel and Exit VR
+
+The user confirmed the scratch-buffer build stopped crashing on Quest. This update preserves that allocation path. All 24 Node tests passed, including button hit areas at four different initial headings. Chrome with simulated XR verified both eyes show the right-side panel and Exit VR, the old panel location is clear, the photo starts at 3.8 m, and + moves it to 4.0 m. Selecting Exit VR during a pending load cancelled it and preserved the cursor. Re-entry started at 3.8 m. The local 50-load stress test passed. The new position and button have not been tested on a physical headset.
+
+The production browser checks passed and all 16 live assets matched the local files.
+
 ## Scratch-buffer release
 
 The previous build still caused headset-wide stuttering after about ten photos on a Quest 3. Counting live objects did not measure how often they were allocated and discarded. This revision tracks cumulative allocations as well.
@@ -91,6 +97,6 @@ Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used
 Retest VR entry on a physical Quest after reloading the page. Start with the chart before evaluating image quality.
 
 1. Copy [eye-chart.jpg](tests/eye-chart.jpg) to the headset. Open the live viewer in Quest Browser. Add the chart both loose and in a ZIP. Cover one eye at a time. Left sees L, right sees R. Check upright arrows, round circles and every corner on both entries.
-2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Try both controller rays. Confirm 3.0 → 3.2 → 3.0 m, clamps at 1 and 8 m, hover and fade.
+2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Look 50° right and try both controller rays. Confirm 3.8 → 4.0 → 3.8 m, clamps at 1 and 8 m, hover, fade and Exit VR.
 3. Test A/B wrap, holding a button, rapid changes, a broken entry, a new size, system exit during a load and re-entry. Check the headset's actual layer allocation, frame rate, memory pressure and fallback notices with high-resolution albums.
 4. Record Quest Browser version. Compare a plain multiple-file input's FileList length with the viewer's received and eligible counts. Try 100 + 1 + 100 loose files and a 1,000-photo ZIP. The automated tests do not establish a Quest picker limit.

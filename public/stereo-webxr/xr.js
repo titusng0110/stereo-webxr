@@ -1,5 +1,5 @@
 import { Playlist } from './album.js';
-import { capture, center, fit, intersect, loadingIndicator, panelCenter, screenSize, stepDistance, workspaceSize } from './geometry.js';
+import { capture, center, fit, intersect, loadingIndicator, lookingAtPanel, panelPose, screenSize, stepDistance, workspaceSize } from './geometry.js';
 import { PhotoDecoder } from './decode.js';
 import { beginUpload, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
 
@@ -30,11 +30,11 @@ const format = s => s.width + '×' + s.height;
 const destroy = layer => { try { layer?.destroy(); } catch { /* already invalid on session end */ } };
 
 export async function run(session, gl, items, initial, onExit, report, lowMemory = false) {
-  let space, binding, overlay, draw, anchor, panelMatrix, current, candidate;
+  let space, binding, overlay, draw, anchor, controls, panelMatrix, current, candidate;
   let spare;
   const subs = [{viewport:{}},{viewport:{}}], portScratch = [{},{}], projectionSubs = [];
   let spinner, frameId, lastDimensions;
-  let dm = 30, lastActive = performance.now(), until = 0, message = '';
+  let dm = 38, lastActive = performance.now(), until = 0, message = '';
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
   let limits, retries, quality, projectionSize;
   const buttons = new Buttons();
@@ -203,12 +203,13 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   function pointer(frame, source) {
     if (!anchor || !touch(source)) return null;
     const pose = frame.getPose(source.targetRaySpace, space);
-    return pose && intersect(anchor, pose.transform);
+    return pose && intersect(controls, pose.transform);
   }
   function select({ frame, inputSource }) {
     const hit = pointer(frame, inputSource);
-    if (!hit?.direction) return;
-    const next = stepDistance(dm, hit.direction);
+    if (!hit?.action || closing || ended) return;
+    if (hit.action === 'exit') return close('');
+    const next = stepDistance(dm, hit.action);
     if (dm !== next) { dm = next; reposition(); }
     lastActive = performance.now();
   }
@@ -221,7 +222,8 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     } else inactive = 0;
     if (!anchor) {
       anchor = capture(pose.transform);
-      panelMatrix = new XRRigidTransform(panelCenter(anchor), anchor.orientation).matrix;
+      controls = panelPose(anchor);
+      panelMatrix = new XRRigidTransform(controls.position, controls.orientation).matrix;
       reposition();
     }
     for (const layer of retired) {
@@ -233,11 +235,11 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     let hit;
     for (const source of sources) {
       const point = pointer(frame,source);
-      if (!hit || point?.direction) hit = point;
-      if (hit?.direction) break;
+      if (!hit || point?.action) hit = point;
+      if (hit?.action) break;
     }
     const now = performance.now();
-    if (hit || delta) lastActive = now;
+    if (hit || delta || lookingAtPanel(controls, pose.transform)) lastActive = now;
     // Acquire each projection view only once, before any app drawing.
     for (let i=0;i<pose.views.length;i++)
       projectionSubs[i] = binding.getViewSubImage(overlay,pose.views[i]);
@@ -258,7 +260,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     spinner.phase = (now % 950) / 950;
     draw.controls(pose.views, projectionSubs, panelMatrix, hit,
       now < until ? 1 : Math.max(0, Math.min(1, 1 - (now-lastActive-2200)/900)), {
-        dm, hover: hit?.direction, count: (list.cursor+1) + ' / ' + items.length,
+        dm, hover: hit?.action, count: (list.cursor+1) + ' / ' + items.length,
         message: now < until ? message : '',
       }, loading ? spinner : null);
   }
