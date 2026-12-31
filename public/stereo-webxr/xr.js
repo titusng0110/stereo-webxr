@@ -1,5 +1,5 @@
 import { Playlist, releaseZipWorkers } from './album.js';
-import { capture, createPanels, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, screenSize, stepDistance } from './geometry.js';
+import { capture, createPanels, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, photoHalfExtents, stepDistance } from './geometry.js';
 import { PhotoDecoder, inspectAlbum, sessionPlan, textureLimits } from './decode.js';
 import { beginUpload, createPhotoSlots, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
 import { inputVisuals } from './inputs.js';
@@ -44,7 +44,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   const buttons = new Buttons();
   const panels = createPanels(items.length);
   const photo = {};
-  const placeholder = screenSize(2,1);
+  const placeholder = photoHalfExtents(2,1);
   let moved = true;
   const pinches = new Map();
   const afterXR = xrBoundary(gl);
@@ -148,11 +148,11 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
       const pair = image.task.step();
       if (!pair) return;
       const { size, w, h, decoded } = image;
-      const visible = screenSize(w,h);
-      const metrics = { ...visible };
-      metrics.width *= plan.capacity.width / size.width;
-      metrics.height *= plan.capacity.height / size.height;
-      candidate = { ...pair, size, visible, metrics, w, h, decoded, back };
+      const visible = photoHalfExtents(w,h);
+      // Only the compositor quad includes the unused texture margins.
+      const quadWidth = visible.halfWidth * (plan.capacity.width / size.width);
+      const quadHeight = visible.halfHeight * (plan.capacity.height / size.height);
+      candidate = { ...pair, size, visible, quadWidth, quadHeight, w, h, decoded, back };
     } catch (error) {
       failed(error);
     }
@@ -183,11 +183,11 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     }
     if (actualWidth < plan.capacity.width || actualHeight < plan.capacity.height)
       throw Error('XR viewport changed. Re-enter VR to resize the workspace.');
-    const { size, metrics } = image;
+    const { size } = image;
     draw.photo(subs,ports,image.textures,size,plan.capacity);
     if (!candidate) return;
-    layer.width = metrics.width;
-    layer.height = metrics.height;
+    layer.width = image.quadWidth;
+    layer.height = image.quadHeight;
     current = candidate;
     timing.shown ??= performance.now();
     front = image.back;

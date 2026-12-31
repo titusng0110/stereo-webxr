@@ -81,13 +81,14 @@ export async function exerciseSession(stressCount = 0) {
   });
   const identity = new XRRigidTransform();
   const projection = identity.matrix.slice();
+  projection[0] = projection[5] = .8;
   projection[10] = .1;
   const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:projection,transform:{inverse:identity}}));
   let head = null;
   // Independent reference rays for a square photo at the captured heading.
   function aim(panel,x,y,d=3.8,origin=0) {
     const side=panel==='side';
-    const angle=Math.atan2(1.25,d)+5*Math.PI/180+Math.atan2(side ? .21 : .18,1.2);
+    const angle=Math.atan2(2.5,d)+5*Math.PI/180+Math.atan2(side ? .21 : .18,1.2);
     const s=Math.sin(angle), c=Math.cos(angle);
     const dx=side?1.2*s+x*c:x,dy=side?y:-1.2*s+y*c,dz=side?-1.2*c+x*s:-1.2*c-y*s;
     const length=Math.hypot(dx,dy,dz);
@@ -243,30 +244,48 @@ export async function exerciseSession(stressCount = 0) {
   for (const offset of [0,256]) {
     const rgba = new Uint8Array(4);
     // Orthographic test projection of the right and bottom panels.
-    gl.readPixels(offset+211,135,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+220,134,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing panel pixels');
-    gl.readPixels(offset+211,121,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+220,122,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing Exit VR button');
-    gl.readPixels(offset+128,48,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+128,38,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing navigation panel');
     gl.readPixels(offset+128,80,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Gap above navigation panel is blocked');
     gl.readPixels(offset+180,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Gap left of settings panel is blocked');
-    gl.readPixels(offset+128,147,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>190,'Missing loading spinner above center');
     gl.readPixels(offset+12,12,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Overlay hides the photograph');
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   await until(()=>uploads===2);
+  const first = session.renderState.layers[0];
+  // The first JPEG fills half the workspace in each dimension. Measure
+  // the alpha bounds of the actual photo rather than assuming a full quad.
   gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,first.colorTexture,0);
+  const width=first.viewPixelWidth, height=first.viewPixelHeight;
+  const photo = new Uint8Array(width*height*4);
+  for (let eye=0;eye<2;eye++) {
+    gl.readPixels(eye*width,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,photo);
+    let right=0,bottom=0;
+    for (let y=0;y<height;y++) for(let x=0;x<width;x++) {
+      if (photo[(y*width+x)*4+3]) {
+        right=Math.max(right,first.width*(2*(x+1)/width-1));
+        bottom=Math.max(bottom,first.height*(1-2*y/height));
+      }
+    }
+    check(right===2.5 && bottom===2.5,'Unexpected visible half-extents in eye '+eye);
+  }
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,
+    session.renderState.layers.at(-1).colorTexture,0);
   const cleared = new Uint8Array(4);
-  gl.readPixels(128,147,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
+  gl.readPixels(128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
   check(cleared[3]===0,'Spinner still present after commit');
   gl.deleteFramebuffer(fbo);
   check(panelUploads>=1 && gl.getError()===gl.NO_ERROR,'Panel upload and XR boundary recovery');
-  const first = session.renderState.layers[0];
   check(first.transform.position.z===-3.8,'Initial transform');
   head = new XRRigidTransform({x:1});
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));

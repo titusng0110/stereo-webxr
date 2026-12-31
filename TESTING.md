@@ -2,11 +2,17 @@
 
 The most recent measurements appear first. Earlier entries document regressions and their fixes. The panel position, controls, default distance and memory policy changed during development. See the [README](README.md) for current behavior and test commands.
 
+## Corrected photo edges on Quest
+
+The first split-panel release put both panels over the picture on Quest. The preview shared the same incorrect assumption as the layout. Both halved the quad dimensions even though WebXR already measures them from the center to each edge. The correction keeps the original submitted photo dimensions and moves the panels outward.
+
+The square chart at 3.8 m has a 2.5 m half-height and half-width. The independent projection check uses these bounds, tests for overlapping pixels from eye positions 32 mm either side of center, and measures the 5° gaps within 0.1° at the midpoint. Another check reads both eyes of the rendered photo in a larger padded quad. These are simulated views. The physical headset still needs a retest.
+
 ## Split controls and bounded movement
 
 All 32 Node tests passed. Geometry checks cover the 1.2 m center distances, the 5° gaps between corresponding edge midpoints, every button target, heading changes, off-center eyes, wide and tall photos, and distances from 1 to 8 m. The translation tests check both axes of the 2 × 2 m square after rotating the anchor, the 10 cm minimum clearance from the photo plane and reset behavior.
 
-The [perspective preview](docs/controls.png) uses the actual controls shader with one eye of the synthetic chart. Pixel readback placed both gaps within 0.1° of 5° at 3.8 m. Local and live Chrome tests passed with simulated XR for both eye buffers, controller and pinch selection, exit, offline re-entry and movement. The local run included 100 mixed loads and 31 photos in each memory mode. Texture counts stayed stable during navigation and all tracked GPU resources returned to zero after exit. All 21 HTTPS assets matched the local build.
+The original perspective preview used an incorrect reference size for the photo. See the [corrected preview](docs/controls.png). Local and live Chrome tests passed with simulated XR for both eye buffers, controller and pinch selection, exit, offline re-entry and movement. The local run included 100 mixed loads and 31 photos in each memory mode. Texture counts stayed stable during navigation and all tracked GPU resources returned to zero after exit. All 21 HTTPS assets matched the local build.
 
 On a headset, check panel comfort and pointing accuracy while leaning, particularly near the movement limits. The virtual square does not restrict real movement or change the headset's physical boundary.
 

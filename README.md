@@ -48,9 +48,9 @@ For a packed image of width `W` and height `H`, the left eye receives columns `[
 
 | Packed JPEG | Each eye | Visible rectangle |
 | --- | --- | --- |
-| 6000 × 3000 | 3000 × 3000 | 2.50 × 2.50 m |
-| 8000 × 3000 | 4000 × 3000 | 3.33 × 2.50 m |
-| 7680 × 2160 | 3840 × 2160 | 3.81 × 2.14 m |
+| 6000 × 3000 | 3000 × 3000 | 5.00 × 5.00 m |
+| 8000 × 3000 | 4000 × 3000 | 6.67 × 5.00 m |
+| 7680 × 2160 | 3840 × 2160 | 7.62 × 4.29 m |
 
 An even width gives a precise boundary but cannot prove stereo content or eye order. The viewer trusts the export. It never guesses from aspect ratio or filename, swaps eyes, trims padding, shifts disparity or invents depth. Half-SBS, top-bottom, separate eye files, mono conversion, panoramas and video are outside this format. Odd widths, malformed images and rotated exports produce a warning.
 
@@ -65,13 +65,13 @@ An even width gives a precise boundary but cannot prove stereo content or eye or
 
 ### Preserve the photographer's stereo pair
 
-A flat stereo photograph already encodes the difference between the two views. The viewer's job is to route those pixels accurately. It fits the complete single-eye picture into a box 2.5 m high and approximately 3.81 m wide. The original aspect ratio determines the visible rectangle even when the texture dimensions need rounding.
+A flat stereo photograph already encodes the difference between the two views. The viewer's job is to route those pixels accurately. It fits the complete single-eye picture into a box 5 m high and approximately 7.62 m wide. The original aspect ratio determines the visible rectangle even when the texture dimensions need rounding.
 
 The first valid pose supplies position and horizontal heading. Near a vertical gaze, the rotated right vector supplies a stable heading. The photo stays upright at the captured eye height. Distance moves the entire rectangle along that heading. It never changes the source pixels, eye separation, field of view or physical screen size. Head movement changes perspective naturally.
 
 ### Keep the photograph in front and the controls out of the way
 
-The photo occupies a dynamic `stereo-left-right` quad. A transparent projection layer carries the controls, loading indicator and tracked input models. The two panels share one texture. Each frame uses the visible image dimensions, excluding scratchpad margins, to position the panels. The angle to each center includes the panel’s angular half-size so that the nearest edge keeps the 5° gap. The same transforms drive drawing, ray hits and pointer beams. A pinch locks its starting target and activates once on a completed WebXR select, so small movements during release do not select another button.
+The photo occupies a dynamic `stereo-left-right` quad. A transparent projection layer carries the controls, loading indicator and tracked input models. The two panels share one texture. Each frame uses the visible image dimensions, excluding scratchpad margins, to position the panels. The [WebXR quad dimensions](https://www.w3.org/TR/webxrlayers-1/#xrquadlayer) are half-extents, so a quad height of 2.5 m places the bottom edge 2.5 m below center. Panel dimensions are full sizes. The angle to each panel center includes the panel’s angular half-size so that the nearest edge keeps the 5° gap. The same transforms drive drawing, ray hits and pointer beams. A pinch locks its starting target and activates once on a completed WebXR select, so small movements during release do not select another button.
 
 The viewer snapshots each eye's viewport immediately. It respects valid adjacent eye rectangles. When a shared attachment reports duplicate or empty rectangles, verified packed dimensions can recover the two halves. Each eye samples its own complete texture exactly once. An ambiguous layout produces a diagnostic. Drawing one eye must never clear the other.
 

@@ -20,10 +20,13 @@ export function minificationPolicy(w, h) {
   return { mipmaps, minFilter: mipmaps ? 'LINEAR_MIPMAP_LINEAR' : 'LINEAR' };
 }
 
-export function screenSize(w, h) {
+// XRQuadLayer.width and .height are distances from the center to each
+// edge, unlike the full dimensions of the two projection-layer panels.
+// https://www.w3.org/TR/webxrlayers-1/#xrquadlayer
+export function photoHalfExtents(w, h) {
   const aspect = w / (2 * h);
-  const height = Math.min(2.5, 2.5 * 3.2 / 2.1 / aspect);
-  return { width: height * aspect, height };
+  const halfHeight = Math.min(2.5, 2.5 * 3.2 / 2.1 / aspect);
+  return { halfWidth: halfHeight * aspect, halfHeight };
 }
 
 export const stepDistance = (dm, direction) => Math.min(80, Math.max(10, dm + direction * 2));
@@ -113,7 +116,7 @@ export function positionPanels(panels, anchor, eye, photo, visible) {
   const depth=dx*fx+dz*fz;
   for (const {across, matrix:m, cosine:c, sine:s} of panels) {
     const ox=across ? -fz : 0, oy=across ? 0 : -1, oz=across ? fx : 0;
-    const half=(across ? visible.width : visible.height)/2;
+    const half=across ? visible.halfWidth : visible.halfHeight;
     const ex=dx+ox*half, ey=dy+oy*half, ez=dz+oz*half;
     const el=Math.hypot(ex,ey,ez);
     const along=ex*ox+ey*oy+ez*oz;

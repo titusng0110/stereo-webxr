@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, createPanels, positionPanels, photoCenter, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
+import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, createPanels, positionPanels, photoCenter, minificationPolicy, photoHalfExtents, stepDistance } from '../public/stereo-webxr/geometry.js';
 import { createScratch, decode, inspectJPEG, sessionPlan } from '../public/stereo-webxr/decode.js';
 import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
@@ -11,12 +11,12 @@ const module = new WebAssembly.Module(readFileSync('public/stereo-webxr/vendor/j
 const native = [65536,65536];
 const size = (width,height) => ({width,height});
 const near = (a,b) => assert.ok(Math.abs(a-b)<.0005);
-test('physical screen contains arbitrary full-eye aspect ratios', () => {
-  assert.deepEqual(screenSize(6000,3000),size(2.5,2.5));
-  near(screenSize(8000,3000).width,3.333);
-  near(screenSize(7680,2160).width,3.810);
-  near(screenSize(7680,2160).height,2.143);
-  assert.deepEqual(screenSize(1600,1600),size(1.25,2.5));
+test('XR quad half-extents preserve arbitrary full-eye aspect ratios', () => {
+  assert.deepEqual(photoHalfExtents(6000,3000),{halfWidth:2.5,halfHeight:2.5});
+  near(photoHalfExtents(8000,3000).halfWidth,3.333);
+  near(photoHalfExtents(7680,2160).halfWidth,3.810);
+  near(photoHalfExtents(7680,2160).halfHeight,2.143);
+  assert.deepEqual(photoHalfExtents(1600,1600),{halfWidth:1.25,halfHeight:2.5});
 });
 
 test('GPU combines maximum axes while CPU uses the largest fitted count, per session', () => {
@@ -90,7 +90,7 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   head.matrix[12] = 1;
   assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
   const controls = createPanels(40);
-  positionPanels(controls,anchor,pose().matrix,center(anchor,3),screenSize(6000,3000));
+  positionPanels(controls,anchor,pose().matrix,center(anchor,3),photoHalfExtents(6000,3000));
   assert.equal(intersect(controls,pose(),38),null);
   assert.equal(lookingAtPanel(controls[0],pose()),false);
   for(const distance of [1,3,8]) {
@@ -129,7 +129,7 @@ test('1.2 m panel centers, 5 degree edge gaps, perpendicular faces and all ray t
     const {fx,fz}=anchor;
     for(const eye of [[1,1.6,-2],[1.21,1.38,-2.15],[-.6,2.1,-3.5]]) {
       const photo=photoCenter(anchor,pose(...eye).matrix,distance);
-      for(const shape of [screenSize(6000,3000),screenSize(12000,1500),screenSize(2000,3800)]) {
+      for(const shape of [photoHalfExtents(6000,3000),photoHalfExtents(12000,1500),photoHalfExtents(2000,3800)]) {
         positionPanels(panels,anchor,pose(...eye).matrix,photo,shape);
         for(const panel of panels) {
           const {across,matrix:m}=panel;
@@ -137,8 +137,8 @@ test('1.2 m panel centers, 5 degree edge gaps, perpendicular faces and all ray t
           near(Math.hypot(...centerRay),1.2);
           near(dot(unit(centerRay),m.slice(8,11)),-1);
           near(dot(m.slice(0,3),m.slice(4,7)),0);
-          const edge=[photo.x-(across?fz*shape.width/2:0),
-            photo.y-(across?0:shape.height/2),photo.z+(across?fx*shape.width/2:0)];
+          const edge=[photo.x-(across?fz*shape.halfWidth:0),
+            photo.y-(across?0:shape.halfHeight),photo.z+(across?fx*shape.halfWidth:0)];
           const panelEdge=across?point(m,-panel.width/2,0):point(m,0,panel.height/2);
           const gap=Math.acos(dot(unit(between(eye,edge)),unit(between(eye,panelEdge))));
           near(gap*180/Math.PI,5);
@@ -173,7 +173,7 @@ test('virtual translation is clamped to a 2 by 2 metre square in captured axes',
 
 test('disabled targets and gaps are inert, and turning does not move the panels',()=>{
   const panels=createPanels(15), anchor=capture(pose()), eye=[0,1.6,0];
-  const head=pose(), photo=center(anchor,3.8), visible=screenSize(8000,3000);
+  const head=pose(), photo=center(anchor,3.8), visible=photoHalfExtents(8000,3000);
   positionPanels(panels,anchor,head.matrix,photo,visible);
   const prior=panels.map(p=>p.matrix.slice());
   head.matrix[8]=1;head.matrix[10]=0;
