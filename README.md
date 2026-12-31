@@ -10,7 +10,7 @@ Built for **Meta Quest 3** with Quest Browser, WebGL 2, WebXR Layers, WebAssembl
 
 1. Open the [viewer](https://titusng.net/stereo-webxr/) over HTTPS in Quest Browser. Select **Add SBS photos or ZIPs**. If the picker hides ZIPs, choose **Browse all file types**. Further selections append to the album.
 2. Face the direction where you want the photo to appear. Leave **Lower memory** unchecked for full detail, or check it to cap the workspace at 2048 × 2048 pixels per eye. Choose **Enter VR**.
-3. Look **below the photo** to browse or **to its right** for distance and Exit VR. Point a controller and pull the trigger, or move either tracked hand until its beam points at a button and pinch your thumb and index finger. Lower your whole hand to reach the navigation panel.
+3. Look **below the photo** to browse or **to its right** for distance and Exit VR. Point a controller and pull the trigger, or aim the tip of either index finger at a button and pinch your thumb and index finger. Point down to browse and right to adjust the distance.
 4. Select **Exit VR** or use the Quest menu to leave. Your album and cursor survive exit. Re-entering applies the current memory setting. Reloading the page clears the album.
 
 If you want to check eye order, save the [test chart](tests/eye-chart.jpg) to the headset and open it in the viewer. Cover one eye at a time. The left eye should see a mint **L** and the right an orange **R**. In each eye the arrow points up, the circle stays round and all four corner numbers are visible.
@@ -38,7 +38,7 @@ Both panels face you. Their centers stay **1.7 m from the midpoint between your 
 
 Virtual translation is limited to a **2 × 2 m horizontal square** aligned with your initial heading. You can move 1 m left, right, forward or back from the anchor, with at least 10 cm of clearance in front of the photo plane. Beyond these limits, the image follows only the excess translation. Eye height and head rotation remain unrestricted. This limits the virtual view only. Use the Quest boundary for your physical space.
 
-The hand beam starts at the knuckle at the base of the index finger. Its direction follows a line from a virtual reference point 10 cm to that hand’s side and 14 cm below the midpoint between your eyes, through the knuckle. This one rule applies to both panels. The beam stays visible while you aim between them. A pinch locks the highlighted button until selection completes. Tracking loss cancels that selection.
+The beam starts at the tracked index fingertip and extends in the direction from the last finger joint to the tip. You can aim by rotating your finger without moving your head or your entire hand. This one rule applies to both panels. The beam stays visible while you aim between them. A pinch locks the highlighted button until selection completes. Tracking loss cancels that selection.
 
 Controllers continue to use the headset’s WebXR pointing ray. The controller model follows the grip pose, so a natural grip can still point accurately. Idle hands, beams and controllers fade when away from the panels. If model loading fails, the pointer remains usable. The viewer does not request passthrough or camera access.
 

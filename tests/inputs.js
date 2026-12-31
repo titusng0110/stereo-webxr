@@ -71,8 +71,9 @@ export async function exerciseInputs() {
     const rays={};
     if (withRays) for (const source of sources) {
       const matrix=new Float32Array(16);
-      const knuckle=source.hand.get('index-finger-phalanx-proximal');
-      check(handRay(matrix,identity,knuckle,source.handedness),'Missing hand ray');
+      const distal=source.hand.get('index-finger-phalanx-distal');
+      const tip=source.hand.get('index-finger-tip');
+      check(handRay(matrix,distal,tip),'Missing hand ray');
       rays[source.handedness]={source,matrix,hit:source===aimed?hit:null};
     }
     inputs.update(frame,{},sources,time,aimed,hit,panel,new Set([aimed]),rays);
@@ -98,9 +99,29 @@ export async function exerciseInputs() {
     for(let j=0;j<h;j++) image.data.set(pixels.subarray((h-j-1)*w*8,(h-j-1)*w*8+w*4),j*w*4);
     ctx.putImageData(image,0,y);
   }
+  // Inspect actual beam origins submitted to the shader in each eye.
+  const origins=[];
+  const uniform3fv=gl.uniform3fv.bind(gl);
+  gl.uniform3fv=(location,value)=>{
+    origins.push(Array.from(value));
+    uniform3fv(location,value);
+  };
   const initial=capture(hands,0);
   row(initial,0);
   const guide=capture(hands,10,false,true);
+  gl.uniform3fv=uniform3fv;
+  check(origins.length===8,'Expected origin and endpoint for both hands and eyes');
+  for (let i=0;i<4;i++) {
+    const source=hands[i%2];
+    const tip=source.hand.get('index-finger-tip');
+    const distal=source.hand.get('index-finger-phalanx-distal');
+    const direction=origins[i*2].map((v,j)=>v-distal[12+j]);
+    for (let j=0;j<3;j++) {
+      check(origins[i*2][j]===tip[12+j],'Beam did not start at the index fingertip');
+      const expected=tip[12+j]+.75*direction[j]/Math.hypot(...direction);
+      check(Math.abs(origins[i*2+1][j]-expected)<1e-5,'Beam diverged from index direction');
+    }
+  }
   for (let eye=0;eye<2;eye++) {
     let extra=0;
     for (let y=0;y<h;y++) for(let x=eye*w;x<(eye+1)*w;x++) {
@@ -114,6 +135,8 @@ export async function exerciseInputs() {
   check(capture(hands,100).some((v,i)=>v!==initial[i]),'Finger did not move');
   check(capture(hands,150,true,true).some((v,i)=>v!==initial[i]),'Pinch or beam missing');
   check(!capture(hands,4000,false,true).some(Boolean),'Idle hands and beams should fade');
+  hands[0].hand.get('index-finger-phalanx-distal')[12]-=.006;
+  check(capture(hands,4020,false,true).some(Boolean),'Changing finger direction did not wake the beam');
   const controllers=capture(pads,4100);
   row(controllers,h);
   pads[1].gamepad.axes[2]=.8;

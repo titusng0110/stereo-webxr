@@ -210,11 +210,13 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     const pose = frame.getPose(source.targetRaySpace, space);
     return pose && intersect(panels, pose.transform, dm);
   }
-  function handPointer(frame, source, eye) {
+  function handPointer(frame, source) {
     const ray = handRays[source.handedness];
-    const joint = source.hand?.get?.('index-finger-phalanx-proximal');
-    const pose = joint && frame.getJointPose?.(joint,space);
-    if (!ray || !pose || !handRay(ray.matrix,eye,pose.transform.matrix,source.handedness)) {
+    const distal = source.hand?.get?.('index-finger-phalanx-distal');
+    const tip = source.hand?.get?.('index-finger-tip');
+    const basePose = distal && frame.getJointPose?.(distal,space);
+    const tipPose = tip && frame.getJointPose?.(tip,space);
+    if (!ray || !basePose || !tipPose || !handRay(ray.matrix,basePose.transform.matrix,tipPose.transform.matrix)) {
       if (pinches.has(source)) pinches.set(source,null);
       return null;
     }
@@ -282,7 +284,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     handRays.left.source=handRays.right.source=null;
     for (const source of sources) {
       const pinching = pinches.has(source);
-      const point = hand(source) ? handPointer(frame,source,eye) : controllerPointer(frame,source);
+      const point = hand(source) ? handPointer(frame,source) : controllerPointer(frame,source);
       if (!hit || (point?.button && (pinching || (!hit.button && !pinches.has(aimed))))) {
         hit = point;
         aimed = source;

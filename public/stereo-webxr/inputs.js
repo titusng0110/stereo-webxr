@@ -169,6 +169,7 @@ function createModel(gl,data,bytes,offset,bitmap) {
     m.wrist=m.poses.subarray(wrist,wrist+16);
     m.tip=m.poses.subarray(16*m.names.indexOf('index-finger-tip')+12);
     m.thumb=m.poses.subarray(16*m.names.indexOf('thumb-tip')+12);
+    m.lastAim=new Float32Array(3);
   } else {
     m.local=new Float32Array(16);
     m.a=new Float32Array(16);
@@ -265,6 +266,11 @@ export async function inputVisuals(gl,signal) {
         if (m.names) {
           const d=Math.hypot(m.tip[0]-m.thumb[0],m.tip[1]-m.thumb[1],m.tip[2]-m.thumb[2]);
           if (Math.abs(d-m.lastGap)>.006) moved=true;
+          // A finger can change aim even with a stationary wrist.
+          if (tracked) {
+            for (let j=0;j<3;j++) if (Math.abs(ray.matrix[8+j]-m.lastAim[j])>.06) moved=true;
+            if (moved) for (let j=0;j<3;j++) m.lastAim[j]=ray.matrix[8+j];
+          }
           if (moved) m.lastGap=d;
         } else if (source.gamepad) {
           for (let j=0;j<source.gamepad.buttons.length;j++)

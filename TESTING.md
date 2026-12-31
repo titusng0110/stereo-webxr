@@ -2,6 +2,10 @@
 
 The most recent measurements appear first. Earlier entries document regressions and their fixes. The panel position, controls, default distance and memory policy changed during development. See the [README](README.md) for current behavior and test commands.
 
+## Fingertip aiming
+
+The visible beam and picking ray now start at the index fingertip, along the final finger segment. The geometry tests hold the tip still while rotating the finger to target each button with both hands. Chrome tests inspect the actual beam uniforms in both simulated eyes and check selection, pinch drift, tracking loss and idle recovery. Real Quest finger tracking still needs an on-device check.
+
 ## Hand aiming on both panels
 
 The Quest user reported a tracked hand with no beam over the navigation panel. The previous beam depended on a hit from the browser’s emulated pointing ray. Hand picking and drawing now share a knuckle-based ray, with a visible guide while moving between panels.

@@ -350,17 +350,17 @@ export async function exerciseSession(stressCount = 0) {
   ray=aim('side',0,-.055);
   const left = {hand:new Map(),handedness:'left',targetRayMode:'tracked-pointer',profiles:['generic-hand-select']};
   const right = {...left,hand:new Map(),handedness:'right',gamepad:{buttons:[{pressed:false}]}};
-  const joint='index-finger-phalanx-proximal';
   frame.getJointPose=space=>space.pose;
   function pointHand(hand,panel,x,y,distance) {
     const goal=aim(panel,x,y,distance);
-    const m=goal.matrix, part=.27;
-    const position={
-      x:(hand===left?-.10:.10)*(1-part)-part*goal.range*m[8],
-      y:-.14*(1-part)-part*goal.range*m[9],
-      z:-part*goal.range*m[10],
-    };
-    hand.hand.set(joint,{pose:{transform:new XRRigidTransform(position)}});
+    const tip=[hand===left?-.18:.18,-.25,-.38];
+    const toward=tip.map((v,j)=>-goal.matrix[8+j]*goal.range-v);
+    const distal=tip.map((v,j)=>v-.02*toward[j]/Math.hypot(...toward));
+    function setJoint(name,[x,y,z]) {
+      hand.hand.set(name,{pose:{transform:new XRRigidTransform({x,y,z})}});
+    }
+    setJoint('index-finger-tip',tip);
+    setJoint('index-finger-phalanx-distal',distal);
   }
   const fire = (name,inputSource) => session.dispatchEvent(Object.assign(new Event(name),{inputSource,frame}));
   function pinch(hand,x,y,panel='nav',distance=3.6) {
@@ -390,7 +390,7 @@ export async function exerciseSession(stressCount = 0) {
   pointHand(left,'nav',.273,.117,3.6);
   tick();
   fire('selectstart',left);
-  left.hand.clear();
+  left.hand.delete('index-finger-tip');
   tick();
   fire('select',left);
   fire('selectend',left);

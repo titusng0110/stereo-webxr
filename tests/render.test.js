@@ -167,28 +167,25 @@ test('both panels grow physically but appear about 20 percent smaller at the new
   }
 });
 
-test('one knuckle ray reaches every control with either hand while looking down or right',()=>{
+test('both index tips aim along the last finger segment at every button',()=>{
   const panels=createPanels(40), anchor=capture(pose()), photo=center(anchor,3.6);
   const pointer={matrix:new Float32Array(16)};
   for (const eye of [[0,1.6,0],[.33,1.4,-.2]]) {
     positionPanels(panels,anchor,pose(...eye).matrix,photo,photoHalfExtents(6000,3000));
-    for (const panel of panels) for (const side of ['left','right']) {
-      const m=panel.matrix;
-      const head=pose(...eye).matrix;
-      for (const axis of [0,4,8]) {
-        const basis=unit(Array.from(m.slice(axis,axis+3)));
-        head.splice(axis,3,...basis);
-      }
-      const pivot=eye.map((p,j)=>p+(side==='left'?-.1:.1)*head[j]-.14*head[4+j]);
+    for (const panel of panels) for (const side of [-1,1]) {
+      // Keep the tip still and rotate the finger to aim, even across the body.
+      const tip=[eye[0]+side*.2,eye[1]-.24,eye[2]-.4];
       for (const button of panel.buttons) {
-        const goal=point(m,button.x,button.y);
-        const knuckle=pivot.map((p,i)=>p+.28*(goal[i]-p));
-        assert.ok(handRay(pointer.matrix,head,pose(...knuckle).matrix,side));
-        near(Math.hypot(...between(point(pointer.matrix),knuckle)),0);
+        const goal=point(panel.matrix,button.x,button.y);
+        const direction=unit(between(tip,goal));
+        const distal=tip.map((v,i)=>v-.019*direction[i]);
+        assert.ok(handRay(pointer.matrix,pose(...distal).matrix,pose(...tip).matrix));
+        near(Math.hypot(...between(point(pointer.matrix),tip)),0);
+        near(dot(direction,pointer.matrix.slice(8,11)),-1);
         assert.equal(intersect(panels,pointer,36)?.button,button);
       }
-      assert.equal(handRay(pointer.matrix,head,pose(...pivot).matrix,side),false);
-      assert.equal(handRay(pointer.matrix,head,pose(NaN).matrix,side),false);
+      assert.equal(handRay(pointer.matrix,pose(...tip).matrix,pose(...tip).matrix),false);
+      assert.equal(handRay(pointer.matrix,pose(NaN).matrix,pose(...tip).matrix),false);
     }
   }
 });
