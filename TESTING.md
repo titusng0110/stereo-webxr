@@ -1,0 +1,40 @@
+# Stereo release verification
+
+## Automated checks
+
+All 17 Node tests passed. They cover mixed selections, duplicate names, stable ordering, Store, Deflate, ZIP64, validation failures, cancellation during Deflate and re-reading, lazy access to entry 101 in a 1,000-entry ZIP, additive batches of 100 + 1 + 100, 1,000-item traversal and wraparound, stale loads, geometry, distance, input edges, stereo viewports, JPEG validity, Lanczos3 pixel comparisons, WebGL calls and mip allocation fallback.
+
+Eight large **real JPEG** decodes passed with the same WASM as production. The direct and zipped forms both produced the following results with a 16384 pixel limit.
+
+| Packed input | Output for both sources | Source minification |
+| --- | --- | --- |
+| 12000 × 3999 | 12000 × 3999 | Trilinear with mipmaps |
+| 12000 × 4000 | 12000 × 4000 | Trilinear with mipmaps |
+| 12000 × 4001 | 11998 × 4000 | Bilinear |
+| 16000 × 6000 | 11312 × 4242 | Bilinear |
+
+The 8192 × 2731 hardware fit was verified mathematically. The large cases above exercised the CPU decode and resize path. GPU filter decisions used small real textures with each original dimension supplied to the policy.
+
+## Desktop browser and visual checks
+
+Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used WebGL 2 with software rendering available. The actual headset compositor was absent.
+
+- Reviewed the desktop entry layout at 1200 × 800 and the narrow layout at 375 × 812. Confirmed empty and populated counts, repeated selections, unsupported-device guidance, disabled VR entry and no horizontal overflow.
+- Reviewed the [generated chart](tests/eye-chart.jpg) with distinct L/R marks, offset upright arrows, circles and four labeled corners. Read back every RGBA channel after WebGL drawing through adjacent per-eye and shared full-width viewports. Both matched the decoded source within one unit. Verified identical loose and Deflate worker output.
+- Checked actual texture filters and counted two mip generations at and below the threshold and zero above it. Simulated delayed layer activation, a missing pose, A held through a bad file, same-size reuse, a smaller runtime target, a distance click with no re-upload, reset, exit during loading, re-entry with A held and synthetic context loss. The re-entry test found and verified a fix for a phantom press.
+- Chrome recorded 42 same-origin viewer GETs in the final run with no upload, third-party request or test filename in any URL. The test instruments the browser page and uses synthetic files only.
+
+## Production
+
+- [Launch URL](https://titusng.net/stereo-webxr) returned 307 to [the directory](https://titusng.net/stereo-webxr/), which returned 200. All 16 static responses matched the local release bytes and MIME types, including the ZIP worker, decoder worker and WASM.
+- Before DNS setup the apex did not resolve. After adding the proxied placeholder, the homepage, `/robots.txt` and `/stereo-webxr-other` returned 522 both before and after the Worker release. No homepage or origin was configured. The existing subdomain was untouched.
+- Cloudflare and Google DNS over HTTPS both resolved the launch URL and curl returned 200 after the redirect. The local resolver still returned an empty A response at verification time. Chrome and the byte checks used the public DNS addresses with the original hostname and HTTPS certificate verification.
+
+## Quest 3 checks still needed
+
+No physical Quest tests were performed. Start with the chart before evaluating image quality.
+
+1. Copy [eye-chart.jpg](tests/eye-chart.jpg) to the headset. Open the live viewer in Quest Browser. Add the chart both loose and in a ZIP. Cover one eye at a time. Left sees L, right sees R. Check upright arrows, round circles and every corner on both entries.
+2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Try both controller rays. Confirm 3.0 → 3.2 → 3.0 m, clamps at 1 and 8 m, hover and fade.
+3. Test A/B wrap, holding a button, rapid changes, a broken entry, a new size, system exit during a load and re-entry. Check the headset's actual layer allocation, frame rate, memory pressure and fallback notices with high-resolution albums.
+4. Record Quest Browser version. Compare a plain multiple-file input's FileList length with the viewer's received and eligible counts. Try 100 + 1 + 100 loose files and a 1,000-photo ZIP. The automated tests do not establish a Quest picker limit.

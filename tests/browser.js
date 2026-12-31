@@ -1,0 +1,138 @@
+import { exerciseSession } from "./session.js";
+import { strict as assert } from 'node:assert';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import { archive, photo } from './fixtures.js';
+
+const url = process.env.VIEWER_URL || 'http://127.0.0.1:8791/stereo-webxr';
+const origin = new URL(url).origin;
+await mkdir('test-results',{recursive:true});
+const browser = await chromium.launch({
+  channel:'chrome', args:['--enable-unsafe-swiftshader', ...(process.env.CF_EDGE ?
+    ['--host-resolver-rules=MAP titusng.net ' + process.env.CF_EDGE] : [])],
+});
+try {
+  const page = await browser.newPage({viewport:{width:1200,height:800}});
+  const errors = [], requests = [];
+  page.on('pageerror', e=>errors.push(e.message));
+  page.on('console', m=> { if (m.type()==='error') console.error(m.text()); });
+  page.on('request', r=>requests.push([r.method(),r.url()]));
+  await page.goto(url);
+  assert.equal(page.url(),url+'/');
+  await page.getByText(/VR unavailable here/).waitFor({timeout:5000});
+  await page.screenshot({path:'test-results/desktop.png'});
+  assert.ok(await page.locator('#enter').isDisabled());
+  const jpeg = photo('private-LR.JPG');
+  const zip = await archive(['10.jpeg','2.JPG','folder/name.jpg'], { level: 8 },jpeg,'private-album.zip');
+  const files = await Promise.all([jpeg,zip,photo('private-B.jpeg')].map(async f=>({
+    name:f.name,mimeType:'',buffer:Buffer.from(await f.arrayBuffer()),
+  })));
+  const input = page.locator('#media');
+  await input.setInputFiles(files);
+  await page.getByText(/Received 3 files · Added 5 photos/).waitFor({timeout:5000});
+  assert.equal(await input.inputValue(),'');
+  await input.setInputFiles([]);
+  assert.equal(await page.locator('#count').innerText(),'5 photos');
+  await input.setInputFiles([files[1]]);
+  await page.getByText(/8 total/).waitFor();
+  await page.setViewportSize({width:375,height:812});
+  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  await page.screenshot({path:'test-results/mobile.png',fullPage:true});
+
+  // Keep FileList in a separate test input to exercise lazy worker reads.
+  await page.evaluate(()=>{
+    const input = document.createElement('input');
+    input.type='file'; input.multiple=true; input.id='test';
+    document.body.append(input);
+  });
+  await page.locator('#test').setInputFiles(files);
+  const chart = await page.evaluate(async () => {
+    const { Album } = await import('./album.js');
+    const { loadPhoto } = await import('./decode.js');
+    const { renderer, upload, viewports } = await import('./gl.js');
+    const album = new Album();
+    const result = await album.add([...document.querySelector('#test').files]);
+    const signal = new AbortController().signal;
+    const load = i=>loadPhoto(album.items[i],signal,[8192,8192]);
+    const loose = await load(0), zipped = await load(1);
+    const a = new Uint8Array(loose.pixels), b = new Uint8Array(zipped.pixels);
+    if (a.length!==b.length || !a.every((v,i)=>v===b[i])) throw Error('ZIP mismatch');
+    const canvas = new OffscreenCanvas(2048,1024);
+    const ctx = canvas.getContext('2d');
+    for(let i=0;i<2;i++) {
+      ctx.save(); ctx.translate(i*1024,0);
+      ctx.fillStyle='#142532';ctx.fillRect(0,0,1024,1024);
+      ctx.strokeStyle=i?'#ffa876':'#73efd1'; ctx.lineWidth=12;
+      ctx.strokeRect(10,10,1004,1004);
+      ctx.beginPath();ctx.arc(512,512,290,0,Math.PI*2);ctx.stroke();
+      ctx.fillStyle='white';ctx.textAlign='center';ctx.font='bold 350px sans-serif';
+      ctx.fillText(i?'R':'L',512,630);
+      ctx.font='bold 80px sans-serif';ctx.fillText('↑ TOP',415,130);
+      ctx.font='bold 50px sans-serif';
+      for(const [x,y,t] of [[65,86,'1'],[955,86,'2'],[955,960,'3'],[65,960,'4']]) ctx.fillText(t,x,y);
+      ctx.restore();
+    }
+    const blob = await canvas.convertToBlob({type:'image/jpeg',quality:.97});
+    const image = await loadPhoto({readBlob:()=>blob},signal,[2048,1024]);
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) throw Error('WebGL2 unavailable');
+    const draw = renderer(gl);
+    const { minificationPolicy } = await import('./geometry.js');
+    const generate = gl.generateMipmap.bind(gl);
+    let generated = 0;
+    gl.generateMipmap = target => { generated++; generate(target); };
+    // Keep GPU allocations small while selecting filters from original dimensions.
+    for (const height of [3999,4000,4001]) {
+      const policy = minificationPolicy(12000,height);
+      const {textures} = upload(gl,{...loose,policy});
+      for (const texture of textures) {
+        gl.bindTexture(gl.TEXTURE_2D,texture);
+        const filter = gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER);
+        if (filter !== (height>4000?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR)) throw Error('Threshold filter');
+        gl.deleteTexture(texture);
+      }
+      if (generated !== (height>4000?0:2)) throw Error('Mipmap count');
+      generated = 0;
+    }
+    const pair = upload(gl,image);
+    for(const texture of pair.textures) {
+      gl.bindTexture(gl.TEXTURE_2D,texture);
+      if(gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER)!==gl.LINEAR_MIPMAP_LINEAR) throw Error('Bad filter');
+    }
+    const colorTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D,colorTexture);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,2048,1024);
+    const subs = [0,1024].map(x=>({colorTexture,viewport:{x,y:0,width:1024,height:1024}}));
+    const read = new Uint8Array(image.pixels.byteLength);
+    const expected = new Uint8Array(image.pixels);
+    for(const targets of [subs,subs.map(()=>({colorTexture,viewport:{x:0,y:0,width:2048,height:1024}}))]) {
+      draw.photo(targets,viewports(...targets,image.size),pair.textures);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,colorTexture,0);
+      gl.readPixels(0,0,2048,1024,gl.RGBA,gl.UNSIGNED_BYTE,read);
+      gl.deleteFramebuffer(fbo);
+      for(let y=0;y<1024;y++) for(let x=0;x<2048;x++) {
+        const source = ((Math.floor(x/1024)*1024+1023-y)*1024+x%1024)*4;
+        const dest = (y*2048+x)*4;
+        for(let c=0;c<4;c++) if(Math.abs(expected[source+c]-read[dest+c])>1)
+          throw Error('Pixel mismatch at '+x+','+y);
+      }
+    }
+    draw.destroy();
+    await album.dispose();
+    return await new Promise(resolve=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result.split(',')[1]);
+      reader.readAsDataURL(blob);
+    });
+  });
+  await writeFile('test-results/eye-chart.jpg',Buffer.from(chart,'base64'));
+  console.log("Simulated XR lifecycle", await page.evaluate(exerciseSession));
+  assert.deepEqual(errors,[]);
+  for(const [method,request] of requests) {
+    assert.equal(method,'GET');
+    assert.ok(request.startsWith(origin+'/stereo-webxr') && !request.includes('private-'),request);
+  }
+  console.log('Passed desktop and mobile, mixed selection, worker decode, WebGL pixel comparison,',requests.length,'local viewer GETs only');
+} finally { await browser.close(); }

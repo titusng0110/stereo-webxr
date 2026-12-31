@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { capture, center, decodeSize, fit, intersect, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
+import { decode } from '../public/stereo-webxr/decode.js';
+import { upload, viewports } from '../public/stereo-webxr/gl.js';
+import { Buttons } from '../public/stereo-webxr/xr.js';
+import { photo } from './fixtures.js';
+
+const module = new WebAssembly.Module(readFileSync('public/stereo-webxr/vendor/jpeg.wasm'));
+const native = [65536,65536];
+const size = (width,height) => ({width,height});
+const near = (a,b) => assert.ok(Math.abs(a-b)<.0005);
+test('physical screen contains arbitrary full-eye aspect ratios', () => {
+  assert.deepEqual(screenSize(6000,3000),size(2.5,2.5));
+  near(screenSize(8000,3000).width,3.333);
+  near(screenSize(7680,2160).width,3.810);
+  near(screenSize(7680,2160).height,2.143);
+  assert.deepEqual(screenSize(1600,1600),size(1.25,2.5));
+});
+
+test('packed output policy, filter boundary and independent viewport fit', () => {
+  for (const h of [3999,4000,4001]) {
+    const decoded = decodeSize(12000,h);
+    assert.equal(decoded.width%2,0);
+    assert.ok(decoded.width*decoded.height <= 48e6);
+    if (h<=4000) assert.deepEqual(decoded,size(12000,h));
+    assert.equal(minificationPolicy(12000,h).mipmaps,h<=4000);
+  }
+  assert.deepEqual(decodeSize(16000,6000),size(11312,4242));
+  assert.deepEqual(fit(decodeSize(12000,4000),8192,8192),size(8192,2731));
+  for (const w of [0,1,3,NaN,Infinity]) assert.throws(()=>decodeSize(w,100));
+});
+
+const pose = (x=0,y=1.6,z=0) => ({matrix:[1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1]});
+test('stable anchor, vertical fallback, ray hit areas and distance clamps', () => {
+  const head = pose(), anchor = capture(head);
+  head.matrix[12] = 1;
+  assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
+  assert.equal(intersect(anchor,pose(.085,1.32)).direction,1);
+  assert.equal(intersect(anchor,pose(-.085,1.32)).direction,-1);
+  assert.equal(intersect(anchor,pose(0,1.32)).direction,0);
+  assert.equal(intersect(anchor,pose(0,1.32,-1)),null);
+  const up = pose();
+  up.matrix[10] = 0;
+  assert.equal(intersect(anchor,up),null);
+  assert.equal(capture(up).fz,-1);
+  assert.equal(stepDistance(30,1),32);
+  assert.equal(stepDistance(32,-1),30);
+  assert.equal(stepDistance(10,-1),10);
+  assert.equal(stepDistance(80,1),80);
+});
+
+test('Touch Plus right only, bounds, edges and reconnection', () => {
+  const state = new Buttons();
+  const right = { handedness:'right',targetRayMode:'tracked-pointer', profiles:['meta-quest-touch-plus'],gamepad:{buttons:[]} };
+  assert.equal(state.poll([right]),0);
+  right.gamepad.buttons[4]={pressed:true};
+  assert.equal(state.poll([{...right,handedness:'left'}]),0);
+  assert.equal(state.poll([right]),0);
+  right.gamepad.buttons[4].pressed=false;
+  state.poll([right]);
+  right.gamepad.buttons[4].pressed=true;
+  assert.equal(state.poll([right]),1);
+  assert.equal(state.poll([right]),0);
+  right.gamepad.buttons[5]={pressed:true};
+  assert.equal(state.poll([right]),-1);
+  state.poll([]);
+  assert.equal(state.poll([right]),0);
+});
+
+test('shared packed, adjacent, separate and ambiguous viewports', () => {
+  const sub = (x,width=50,colorTexture=1) => ({colorTexture, viewport:{x,y:0,width,height:25}});
+  assert.deepEqual(viewports(sub(0,100),sub(0,100),size(100,25)),[sub(0).viewport,sub(50).viewport]);
+  assert.equal(viewports(sub(0),sub(50))[1].x,50);
+  assert.equal(viewports(sub(0),sub(0,50,2))[1].x,0);
+  assert.throws(()=>viewports(sub(0),sub(0),size(100,25)));
+  assert.throws(()=>viewports(sub(0),sub(40)));
+});
+
+test('real decoder rejects odd, truncated, non-JPEG and rotated data', async () => {
+  const buffer = await photo().arrayBuffer();
+  const rotated = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000','hex');
+  const bytes = new Uint8Array(buffer);
+  for (const bad of [await photo('odd.jpg',33).arrayBuffer(), buffer.slice(0,-20), new ArrayBuffer(4),
+    new Uint8Array([...bytes.slice(0,2), ...rotated, ...bytes.slice(2)]).buffer]) {
+    assert.throws(()=>decode(bad,module,native));
+  }
+});
+
+function reference(input,eye,dx,dy,channel) {
+  const sinc = x => x === 0 ? 1 : Math.sin(Math.PI*x)/(Math.PI*x);
+  function kernel(i,d) {
+    const t = (i+.5)/4-(d+.5);
+    return Math.abs(t) < 3 ? sinc(t)*sinc(t/3) : 0;
+  }
+  let sum = 0, weights = 0;
+  for (let y=0;y<32;y++) for (let x=0;x<32;x++) {
+    const weight = kernel(x,dx)*kernel(y,dy);
+    sum += input[4*(eye*1024+y*32+x)+channel]*weight;
+    weights += weight;
+  }
+  return Math.min(255, Math.max(0, Math.round(sum/weights)));
+}
+test('independent 2D Lanczos3 oracle, high frequency and solid eye seam', async () => {
+  for (const lines of [false,true]) {
+    const buffer = await photo('pair.jpg',64,32,lines).arrayBuffer();
+    const input = new Uint8Array(decode(buffer,module,native).pixels);
+    const output = new Uint8Array(decode(buffer,module,[16,8]).pixels);
+    for (let i=0; i<128; i++) {
+      const eye = Math.floor(i/64);
+      for (let c=0;c<3;c++) {
+        const ideal = reference(input,eye,i%8,Math.floor(i%64/8),c);
+        assert.ok(Math.abs(ideal-output[i*4+c])<=1);
+      }
+      if (!lines) assert.ok(output[i*4+(eye?0:2)]<3);
+    }
+  }
+});
+
+test('actual GL upload calls per eye and bilinear retry on mipmap failure', () => {
+  for (const h of [3999,4000,4001,4000.5]) {
+    const filters=[], levels=[];
+    let mip=0, deleted=0, error=0;
+    const gl = {LINEAR:1, LINEAR_MIPMAP_LINEAR:2,TEXTURE_MIN_FILTER:3,
+      createTexture:()=>({}), bindTexture(){}, pixelStorei(){},texSubImage2D(){},
+      texParameteri(_,k,v){if(k===3) filters.push(v);},
+      texStorage2D(_,n){levels.push(n);}, isContextLost:()=>false,
+      generateMipmap(){mip++; if(h===4000.5) error=1285;},
+      deleteTexture(){deleted++;},getError(){const e=error;error=0;return e;}};
+    const pair=upload(gl,{size:size(8,4),pixels:new ArrayBuffer(128),policy:minificationPolicy(12000,Math.floor(h))});
+    assert.equal(pair.textures.length,2);
+    if(h===4000.5) {
+      assert.ok(pair.fallback);
+      assert.equal(deleted,1);
+      assert.deepEqual(filters,[2,1,1]);
+    } else {
+      assert.equal(mip,h>4000?0:2);
+      assert.deepEqual(filters,h>4000?[1,1]:[2,2]);
+      assert.deepEqual(levels,h>4000?[1,1]:[3,3]);
+    }
+  }
+});
