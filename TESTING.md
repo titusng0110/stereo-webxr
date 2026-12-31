@@ -2,6 +2,12 @@
 
 The most recent measurements appear first. Earlier entries document regressions and their fixes. The panel position, controls, default distance and memory policy changed during development. See the [README](README.md) for current behavior and test commands.
 
+## Stable hand aim during pinch
+
+The previous approach followed the last finger segment. Curling the index finger could move the ray off its target before WebXR sent selectstart. This release keeps the visual origin at the fingertip while computing both panels’ targets from the palm, wrist and estimated shoulder.
+
+Tests use synthetic joint sequences. They check that an isolated finger curl does not steer either hand, a 35 mm hand shift during closure preserves the original highlight, an unconfirmed hold expires, and tracking loss cancels selection. At simulated 72 and 90 Hz, filtering cut RMS displacement by more than half in the alternating ±3 mm jitter test and followed a deliberate movement in under 120 ms. Chrome tests bend the finger before selectstart, then move it toward Exit VR during the pinch. The requested photos alone should load. Verify real reach, stability and comfort on a Quest with both hands.
+
 ## Fingertip aiming
 
 The visible beam and picking ray now start at the index fingertip, along the final finger segment. The geometry tests hold the tip still while rotating the finger to target each button with both hands. Chrome tests inspect the actual beam uniforms in both simulated eyes and check selection, pinch drift, tracking loss and idle recovery. Real Quest finger tracking still needs an on-device check.

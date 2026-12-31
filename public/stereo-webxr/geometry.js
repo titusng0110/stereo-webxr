@@ -164,20 +164,6 @@ export function loadingIndicator(anchor, distance, photo = center(anchor,distanc
   return { position, size: .072 * depth };
 }
 
-// Extend the last segment of the index finger. Both picking and rendering
-// start at the tracked tip, independently of head position and handedness.
-export function handRay(out, distal, tip) {
-  const dx = distal[12] - tip[12];
-  const dy = distal[13] - tip[13];
-  const dz = distal[14] - tip[14];
-  const length = Math.hypot(dx,dy,dz);
-  if (!Number.isFinite(length) || length < .001) return false;
-  // intersect() uses the origin and the negative Z column only.
-  out[8]=dx/length; out[9]=dy/length; out[10]=dz/length;
-  out[12]=tip[12]; out[13]=tip[13]; out[14]=tip[14];
-  return true;
-}
-
 export function intersect(panels, {matrix:m}, dm) {
   let hit=null;
   for (const panel of panels) {

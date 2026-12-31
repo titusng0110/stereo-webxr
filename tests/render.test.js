@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, handRay, intersect, loadingIndicator, lookingAtPanel, createPanels, positionPanels, photoCenter, minificationPolicy, photoHalfExtents, stepDistance } from '../public/stereo-webxr/geometry.js';
+import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, createPanels, positionPanels, photoCenter, minificationPolicy, photoHalfExtents, stepDistance } from '../public/stereo-webxr/geometry.js';
 import { createScratch, decode, inspectJPEG, sessionPlan } from '../public/stereo-webxr/decode.js';
 import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
@@ -163,29 +163,6 @@ test('both panels grow physically but appear about 20 percent smaller at the new
       near(physical,extent*17/15);
       const ratio=Math.atan2(physical/2,1.7)/Math.atan2(extent/2,1.2);
       assert.ok(ratio>.795 && ratio<.815);
-    }
-  }
-});
-
-test('both index tips aim along the last finger segment at every button',()=>{
-  const panels=createPanels(40), anchor=capture(pose()), photo=center(anchor,3.6);
-  const pointer={matrix:new Float32Array(16)};
-  for (const eye of [[0,1.6,0],[.33,1.4,-.2]]) {
-    positionPanels(panels,anchor,pose(...eye).matrix,photo,photoHalfExtents(6000,3000));
-    for (const panel of panels) for (const side of [-1,1]) {
-      // Keep the tip still and rotate the finger to aim, even across the body.
-      const tip=[eye[0]+side*.2,eye[1]-.24,eye[2]-.4];
-      for (const button of panel.buttons) {
-        const goal=point(panel.matrix,button.x,button.y);
-        const direction=unit(between(tip,goal));
-        const distal=tip.map((v,i)=>v-.019*direction[i]);
-        assert.ok(handRay(pointer.matrix,pose(...distal).matrix,pose(...tip).matrix));
-        near(Math.hypot(...between(point(pointer.matrix),tip)),0);
-        near(dot(direction,pointer.matrix.slice(8,11)),-1);
-        assert.equal(intersect(panels,pointer,36)?.button,button);
-      }
-      assert.equal(handRay(pointer.matrix,pose(...tip).matrix,pose(...tip).matrix),false);
-      assert.equal(handRay(pointer.matrix,pose(NaN).matrix,pose(...tip).matrix),false);
     }
   }
 });

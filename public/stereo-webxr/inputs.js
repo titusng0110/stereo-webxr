@@ -284,11 +284,11 @@ export async function inputVisuals(gl,signal) {
         if (m.beam) {
           const matrix=point?.panel?.matrix ?? panelMatrix;
           for(let j=0;j<3;j++) {
-            m.origin[j]=tracked ? ray.matrix[12+j] : r[12+j]-.055*r[8+j];
+            m.origin[j]=tracked ? m.tip[j] : r[12+j]-.055*r[8+j];
             // Let a moving hand show where it's aiming even between panels.
             m.target[j]=point
               ? matrix[12+j]+matrix[j]*point.x+matrix[4+j]*point.y
-              : m.origin[j]-.75*ray.matrix[8+j];
+              : ray.matrix[12+j]-.75*ray.matrix[8+j];
           }
         }
       }

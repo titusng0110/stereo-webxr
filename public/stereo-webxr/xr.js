@@ -1,7 +1,8 @@
 import { Playlist, releaseZipWorkers } from './album.js';
-import { capture, createPanels, handRay, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, photoHalfExtents, stepDistance } from './geometry.js';
+import { capture, createPanels, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, photoHalfExtents, stepDistance } from './geometry.js';
 import { PhotoDecoder, inspectAlbum, sessionPlan, textureLimits } from './decode.js';
 import { beginUpload, createPhotoSlots, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
+import { HandAim } from './hand-aim.js';
 import { inputVisuals } from './inputs.js';
 
 const hand = source => !!source.hand || source.profiles?.some(p => /^(generic-hand|oculus-hand|meta-hand)/.test(p));
@@ -47,10 +48,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   const placeholder = photoHalfExtents(2,1);
   let moved = true;
   const pinches = new Map();
-  const handRays = {
-    left: { matrix: new Float32Array(16) },
-    right: { matrix: new Float32Array(16) },
-  };
+  const handRays = {left:new HandAim(),right:new HandAim()};
   const afterXR = xrBoundary(gl);
   const events = new AbortController();
   const listen = (target, event, handler) => target.addEventListener(event, handler, { signal: events.signal });
@@ -210,20 +208,6 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     const pose = frame.getPose(source.targetRaySpace, space);
     return pose && intersect(panels, pose.transform, dm);
   }
-  function handPointer(frame, source) {
-    const ray = handRays[source.handedness];
-    const distal = source.hand?.get?.('index-finger-phalanx-distal');
-    const tip = source.hand?.get?.('index-finger-tip');
-    const basePose = distal && frame.getJointPose?.(distal,space);
-    const tipPose = tip && frame.getJointPose?.(tip,space);
-    if (!ray || !basePose || !tipPose || !handRay(ray.matrix,basePose.transform.matrix,tipPose.transform.matrix)) {
-      if (pinches.has(source)) pinches.set(source,null);
-      return null;
-    }
-    ray.source=source;
-    ray.hit=pinches.has(source) ? pinches.get(source) : intersect(panels,ray,dm);
-    return ray.hit;
-  }
   // Lock the exact hover that was drawn. Input event frames cannot be
   // used to obtain a new viewer pose. Only a completed select activates it.
   function pinchStart({ inputSource }) {
@@ -233,7 +217,8 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   }
   function resetInput() {
     pinches.clear();
-    handRays.left.source=handRays.right.source=null;
+    handRays.left.reset();
+    handRays.right.reset();
     buttons.reset();
   }
   function select({ frame, inputSource }) {
@@ -281,16 +266,17 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     // Reposition only after a replacement has actually reached the screen.
     positionPanels(panels,anchor,eye,photo,current?.visible ?? placeholder);
     let hit, aimed;
-    handRays.left.source=handRays.right.source=null;
+    const now = performance.now();
     for (const source of sources) {
       const pinching = pinches.has(source);
-      const point = hand(source) ? handPointer(frame,source) : controllerPointer(frame,source);
+      const point = hand(source)
+        ? handRays[source.handedness]?.update(frame,source,space,eye,now,panels,dm,pinches)
+        : controllerPointer(frame,source);
       if (!hit || (point?.button && (pinching || (!hit.button && !pinches.has(aimed))))) {
         hit = point;
         aimed = source;
       }
     }
-    const now = performance.now();
     if (inputs) {
       try { inputs.update(frame,space,sources,now,aimed,hit,hit?.panel.matrix,pinches,handRays); }
       catch (error) { disableModels(error); }

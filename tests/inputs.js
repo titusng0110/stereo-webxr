@@ -3,7 +3,8 @@
 export async function exerciseInputs() {
   const {inputVisuals,multiply}=await import('./inputs.js');
   const {renderer}=await import('./gl.js');
-  const {createPanels,handRay}=await import('./geometry.js');
+  const {createPanels}=await import('./geometry.js');
+  const {HandAim}=await import('./hand-aim.js');
   const check=(v,m)=>{if(!v)throw Error(m);};
   const bytes=await (await fetch('./vendor/inputs.bin')).arrayBuffer();
   const size=new DataView(bytes).getUint32(0,true), start=Math.ceil(size/4)*4+4;
@@ -70,11 +71,11 @@ export async function exerciseInputs() {
     const hit=active?{x:0,y:.10,panel:{matrix:panel}}:null;
     const rays={};
     if (withRays) for (const source of sources) {
-      const matrix=new Float32Array(16);
-      const distal=source.hand.get('index-finger-phalanx-distal');
-      const tip=source.hand.get('index-finger-tip');
-      check(handRay(matrix,distal,tip),'Missing hand ray');
-      rays[source.handedness]={source,matrix,hit:source===aimed?hit:null};
+      const pointer=new HandAim();
+      pointer.update(frame,source,{},identity,time,[],36,new Map());
+      check(pointer.source===source,'Missing stable hand ray');
+      pointer.hit=source===aimed?hit:null;
+      rays[source.handedness]=pointer;
     }
     inputs.update(frame,{},sources,time,aimed,hit,panel,new Set([aimed]),rays);
     draw.controls(views,subs,createPanels(1),hit,0,{},null,inputs);
@@ -114,12 +115,12 @@ export async function exerciseInputs() {
   for (let i=0;i<4;i++) {
     const source=hands[i%2];
     const tip=source.hand.get('index-finger-tip');
-    const distal=source.hand.get('index-finger-phalanx-distal');
-    const direction=origins[i*2].map((v,j)=>v-distal[12+j]);
+    const pointer=new HandAim();
+    pointer.update(frame,source,{},identity,10,[],36,new Map());
     for (let j=0;j<3;j++) {
       check(origins[i*2][j]===tip[12+j],'Beam did not start at the index fingertip');
-      const expected=tip[12+j]+.75*direction[j]/Math.hypot(...direction);
-      check(Math.abs(origins[i*2+1][j]-expected)<1e-5,'Beam diverged from index direction');
+      const expected=pointer.matrix[12+j]-.75*pointer.matrix[8+j];
+      check(Math.abs(origins[i*2+1][j]-expected)<1e-5,'Guide diverged from stable aim');
     }
   }
   for (let eye=0;eye<2;eye++) {
@@ -135,8 +136,8 @@ export async function exerciseInputs() {
   check(capture(hands,100).some((v,i)=>v!==initial[i]),'Finger did not move');
   check(capture(hands,150,true,true).some((v,i)=>v!==initial[i]),'Pinch or beam missing');
   check(!capture(hands,4000,false,true).some(Boolean),'Idle hands and beams should fade');
-  hands[0].hand.get('index-finger-phalanx-distal')[12]-=.006;
-  check(capture(hands,4020,false,true).some(Boolean),'Changing finger direction did not wake the beam');
+  hands[0].hand.get('wrist')[12]-=.025;
+  check(capture(hands,4020,false,true).some(Boolean),'Moving the wrist did not wake the beam');
   const controllers=capture(pads,4100);
   row(controllers,h);
   pads[1].gamepad.axes[2]=.8;

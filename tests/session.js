@@ -351,21 +351,47 @@ export async function exerciseSession(stressCount = 0) {
   const left = {hand:new Map(),handedness:'left',targetRayMode:'tracked-pointer',profiles:['generic-hand-select']};
   const right = {...left,hand:new Map(),handedness:'right',gamepad:{buttons:[{pressed:false}]}};
   frame.getJointPose=space=>space.pose;
+  function resetHand(hand) {
+    for(const space of hand.hand.values()) space.pose=null;
+  }
   function pointHand(hand,panel,x,y,distance) {
-    const goal=aim(panel,x,y,distance);
-    const tip=[hand===left?-.18:.18,-.25,-.38];
-    const toward=tip.map((v,j)=>-goal.matrix[8+j]*goal.range-v);
-    const distal=tip.map((v,j)=>v-.02*toward[j]/Math.hypot(...toward));
+    // Construct a full hand with a palm frame along the test target and
+    // solve for the wrist location. The native target ray stays on Exit VR.
+    const goal=aim(panel,x,y,distance), sign=hand===left?-1:1;
+    const d=[8,9,10].map(i=>-goal.matrix[i]);
+    const len=Math.hypot(d[0],d[2]);
+    const r=[-d[0]*d[1]/len,len,-d[2]*d[1]/len];
+    const palm=[sign*d[2]/len,0,-sign*d[0]/len];
+    const offset=(p,a,b=0,c=0)=>p.map((v,i)=>v+a*d[i]+b*r[i]+c*palm[i]);
+    const shoulder=[sign*.1,-.1,0];
+    const wristOffset=offset([0,0,0],0,.0425,-.0652);
+    const aimOffset=offset([0,0,0],.100,.040,.068);
+    const t=.21;
+    const wrist=d.map((v,i)=>(t*v*goal.range+(1-t)*(.532*shoulder[i]+.468*wristOffset[i])-aimOffset[i])/(1-(1-t)*.468));
+    const index=offset(wrist,.084,.024);
     function setJoint(name,[x,y,z]) {
-      hand.hand.set(name,{pose:{transform:new XRRigidTransform({x,y,z})}});
+      if (!hand.hand.has(name)) hand.hand.set(name,{});
+      hand.hand.get(name).pose={transform:new XRRigidTransform({x,y,z})};
     }
-    setJoint('index-finger-tip',tip);
-    setJoint('index-finger-phalanx-distal',distal);
+    setJoint('wrist',wrist);
+    setJoint('middle-finger-phalanx-proximal',offset(wrist,.085));
+    setJoint('pinky-finger-phalanx-proximal',offset(wrist,.084,-.042));
+    setJoint('index-finger-phalanx-proximal',index);
+    setJoint('index-finger-phalanx-intermediate',offset(index,.04));
+    setJoint('index-finger-phalanx-distal',offset(index,.063));
+    setJoint('index-finger-tip',offset(index,.08));
+    setJoint('thumb-tip',offset(index,.025,0,.045));
+    return () => {
+      setJoint('index-finger-phalanx-distal',offset(index,.046,0,.025));
+      setJoint('index-finger-tip',offset(index,.042,0,.042));
+    };
   }
   const fire = (name,inputSource) => session.dispatchEvent(Object.assign(new Event(name),{inputSource,frame}));
   function pinch(hand,x,y,panel='nav',distance=3.6) {
-    pointHand(hand,panel,x,y,distance);
+    const curl=pointHand(hand,panel,x,y,distance);
     tick();
+    curl();
+    tick(); // The fingertips meet before the browser confirms a pinch.
     fire('selectstart',hand);
     const count=reads.length;
     pointHand(hand,'side',0,-.055,distance); // Release drift must not hit Exit VR.
@@ -373,7 +399,8 @@ export async function exerciseSession(stressCount = 0) {
     check(reads.length===count,'Held pinch repeated');
     fire('select',hand);
     fire('selectend',hand);
-    hand.hand.clear();
+    resetHand(hand);
+    if (!exit) tick();
   }
   const navigate = async (hand,x,y,number) => {
     const before=uploads;
@@ -390,7 +417,7 @@ export async function exerciseSession(stressCount = 0) {
   pointHand(left,'nav',.273,.117,3.6);
   tick();
   fire('selectstart',left);
-  left.hand.delete('index-finger-tip');
+  resetHand(left);
   tick();
   fire('select',left);
   fire('selectend',left);
@@ -403,7 +430,6 @@ export async function exerciseSession(stressCount = 0) {
   await navigate(right,.3825,-.106,39);
   check(reads.join(',')==='1,40,1,17,18,39','Duplicate or indirect loads');
   pinch(left,-.14,.055,'side');
-  tick();
   check(session.renderState.layers[0].transform.position.z===-3.4,'Pinch distance');
   pinch(right,0,-.055,'side',3.4);
   check(exit?.i===38 && !exit.reason,'Pinch exit');
