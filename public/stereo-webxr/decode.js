@@ -46,12 +46,12 @@ export function decode(buffer, module, limits) {
   const { w, h, decoded } = original;
   const size = fit(decoded, ...limits);
   try {
-    return { ...original, size, pixels: scan(buffer, module, w, h, size) };
+    return { ...original, size, ...scan(buffer, module, w, h, size) };
   } catch (error) {
     if (size.width < 4 || !(error instanceof RangeError)) throw error;
     // Retry once in a fresh WASM instance, filtering the original rows.
     const target = fit(size, Math.floor(size.width * .75), size.height);
-    return { ...original, reduced: true, size: target, pixels: scan(buffer, module, w, h, target) };
+    return { ...original, reduced: true, size: target, ...scan(buffer, module, w, h, target) };
   }
 }
 
@@ -60,9 +60,22 @@ function scan(buffer, module, w, h, size) {
     if (code === 2) throw RangeError('Decoder memory limit');
     throw Error('Damaged or unsupported JPEG');
   };
+  const rowBytes = size.width * 2; // one RGBA eye
+  const eyeBytes = rowBytes * size.height;
+  const pixels = new Uint8Array(2 * eyeBytes);
+  let written = 0;
+  function emitRows(ptr, y, rows, stride) {
+    if (y !== written || rows < 1 || rows > stride || y + rows > size.height) fail(1);
+    const memory = lib.memory.buffer;
+    for (let eye = 0; eye < 2; eye++) {
+      const source = new Uint8Array(memory, ptr + eye * stride * rowBytes, rows * rowBytes);
+      pixels.set(source, eye * eyeBytes + y * rowBytes);
+    }
+    written += rows;
+  }
   const noop = () => 0;
   const { exports: lib } = new WebAssembly.Instance(module, {
-    env: { fail },
+    env: { fail, emitRows },
     wasi_snapshot_preview1: {
       environ_get: noop, environ_sizes_get: noop, fd_close: noop,
       fd_seek: noop, fd_write: noop, proc_exit: fail,
@@ -72,33 +85,57 @@ function scan(buffer, module, w, h, size) {
   const src = lib.malloc(buffer.byteLength);
   if (!src) fail(2);
   new Uint8Array(lib.memory.buffer, src, buffer.byteLength).set(new Uint8Array(buffer));
-  const ptr = lib.decode(src, buffer.byteLength, w, h, size.width, size.height);
-  if (!ptr) fail(1);
-  const pixels = lib.memory.buffer.slice(ptr, ptr + size.width * size.height * 4);
-  if (pixels.byteLength !== size.width * size.height * 4) fail(1);
-  return pixels;
+  lib.decode(src, buffer.byteLength, w, h, size.width, size.height);
+  if (written !== size.height) fail(1);
+  return { pixels: pixels.buffer, wasmBytes: lib.memory.buffer.byteLength };
 }
 
 let compiled;
-export async function loadPhoto(item, signal, limits) {
-  const blob = await item.readBlob(signal);
-  signal.throwIfAborted();
-  compiled ??= WebAssembly.compileStreaming(fetch(new URL('./vendor/jpeg.wasm', import.meta.url)))
-    .catch(e => { compiled = null; throw e; });
-  const module = await compiled;
-  signal.throwIfAborted();
-  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  let abort;
-  try {
-    return await new Promise((resolve, reject) => {
-      abort = () => reject(signal.reason);
-      signal.addEventListener('abort', abort);
-      worker.onerror = event => reject(Error(event.message || 'Decoder unavailable'));
-      worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve(data);
-      worker.postMessage({ blob, module, limits });
-    });
-  } finally {
-    signal.removeEventListener('abort', abort);
-    worker.terminate();
+// One serial decoder per session. Reuse the module worker, but periodically
+// terminate it so discarded WASM instances cannot build up across an album.
+export class PhotoDecoder {
+  reset() {
+    this.worker?.terminate();
+    this.worker = null;
+    this.loads = this.bytes = 0;
   }
+
+  async load(item, signal, limits) {
+    const blob = await item.readBlob(signal);
+    signal.throwIfAborted();
+    compiled ??= WebAssembly.compileStreaming(fetch(new URL('./vendor/jpeg.wasm', import.meta.url)))
+      .catch(e => { compiled = null; throw e; });
+    const module = await compiled;
+    signal.throwIfAborted();
+    if (!this.worker) {
+      this.loads = this.bytes = 0;
+      this.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    }
+    const worker = this.worker;
+    let abort;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort);
+        worker.onerror = event => reject(Error(event.message || 'Decoder unavailable'));
+        worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve(data);
+        worker.postMessage({ blob, module, limits });
+      });
+      this.bytes += result.wasmBytes + blob.size;
+      if (++this.loads >= 32 || this.bytes >= 96 * 1024 * 1024 || result.reduced) this.reset();
+      return result;
+    } catch (error) {
+      this.reset();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      worker.onmessage = worker.onerror = null;
+    }
+  }
+}
+
+export async function loadPhoto(item, signal, limits) {
+  const decoder = new PhotoDecoder();
+  try { return await decoder.load(item, signal, limits); }
+  finally { decoder.reset(); }
 }

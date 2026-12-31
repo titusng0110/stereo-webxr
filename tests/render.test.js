@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, intersect, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
+import { capture, center, decodeSize, fit, intersect, loadingIndicator, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
 import { decode } from '../public/stereo-webxr/decode.js';
-import { quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
+import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
 import { photo } from './fixtures.js';
 
@@ -37,10 +37,16 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   const head = pose(), anchor = capture(head);
   head.matrix[12] = 1;
   assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
-  assert.equal(intersect(anchor,pose(.085,1.32)).direction,1);
-  assert.equal(intersect(anchor,pose(-.085,1.32)).direction,-1);
-  assert.equal(intersect(anchor,pose(0,1.32)).direction,0);
-  assert.equal(intersect(anchor,pose(0,1.32,-1)),null);
+  assert.equal(intersect(anchor,pose(.085,1.06)).direction,1);
+  assert.equal(intersect(anchor,pose(-.085,1.06)).direction,-1);
+  assert.equal(intersect(anchor,pose(0,1.06)).direction,0);
+  assert.equal(intersect(anchor,pose(0,1.06,-1)),null);
+  assert.equal(intersect(anchor,pose(.085,1.32)),null);
+  for(const distance of [1,3,8]) {
+    const {position,size}=loadingIndicator(anchor,distance);
+    assert.ok(position.y>1.6 && position.z>-distance);
+    near(size/-position.z,.072);
+  }
   const up = pose();
   up.matrix[10] = 0;
   assert.equal(intersect(anchor,up),null);
@@ -179,4 +185,39 @@ test('only an isolated XR INVALID_ENUM is recoverable at the runtime boundary', 
   assert.equal(warn.mock.callCount(),1);
   assert.throws(()=>boundary('projection'),/INVALID_OPERATION/);
   assert.throws(()=>boundary('projection'),/OUT_OF_MEMORY/);
+});
+
+test('incremental uploads stay within budget, preserve all eye rows and clean up on cancel', () => {
+  const image = {size:size(4096,1025),pixels:new ArrayBuffer(4096*1025*4),policy:minificationPolicy(4096,1025)};
+  const live = new Set();
+  let sent=0, offset=0, mips=0;
+  const gl = {
+    createTexture() { const t = {}; live.add(t); return t; },
+    deleteTexture(t) { assert.ok(live.delete(t)); },
+    bindTexture(){},pixelStorei(){},texParameteri(){},texStorage2D(){},getError:()=>0,
+    generateMipmap(){mips++;},
+    texSubImage2D(target,level,x,y,w,h,format,type,data){
+      assert.equal(data.byteOffset,offset);
+      assert.equal(y,(offset/(w*4))%1025);
+      offset += data.byteLength;
+      sent += data.byteLength;
+      assert.ok(sent<=8*1024*1024);
+    },
+  };
+  const partial = beginUpload(gl,image);
+  assert.equal(partial.step(),null);
+  assert.equal(live.size,1);
+  partial.cancel();
+  assert.equal(live.size,0);
+  offset=0;
+  const full = beginUpload(gl,image);
+  let result;
+  for (let i=0;i<4;i++) {
+    sent=0;
+    result=full.step();
+    if (result) break;
+  }
+  assert.equal(result.textures.length,2);
+  assert.equal(offset,image.pixels.byteLength);
+  assert.equal(mips,2);
 });

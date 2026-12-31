@@ -1,7 +1,7 @@
 import { Playlist } from './album.js';
-import { capture, center, fit, intersect, screenSize, stepDistance } from './geometry.js';
-import { loadPhoto } from './decode.js';
-import { quadSubImage, renderer, upload, viewports, xrBoundary } from './gl.js';
+import { capture, center, fit, intersect, loadingIndicator, panelCenter, screenSize, stepDistance } from './geometry.js';
+import { PhotoDecoder } from './decode.js';
+import { beginUpload, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
 
 export const touch = source => source.targetRayMode === 'tracked-pointer' &&
   source.profiles.some(p => /^(meta-quest-touch-plus|meta-quest-touch-pro|oculus-touch(-v[23])?)$/.test(p));
@@ -26,8 +26,18 @@ const same = (a,b) => a.width === b.width && a.height === b.height;
 const format = s => s.width + '×' + s.height;
 const destroy = layer => { try { layer?.destroy(); } catch { /* already invalid on session end */ } };
 
+function releasePixels(image) {
+  image.task?.cancel();
+  image.task = null;
+  // No GPU command reads client memory after texSubImage2D returns.
+  // Detach immediately on browsers that support ArrayBuffer.transfer.
+  image.pixels?.transfer?.(0);
+  image.pixels = null;
+}
+
 export async function run(session, gl, items, initial, onExit, report) {
   let space, binding, overlay, draw, anchor, panelMatrix, current, candidate;
+  let spinner, frameId, lastDimensions;
   let dm = 30, lastActive = performance.now(), until = 0, message = '';
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
   let limits, retries, quality, projectionSize;
@@ -49,11 +59,14 @@ export async function run(session, gl, items, initial, onExit, report) {
   }
   const max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
-  const list = new Playlist(items, initial, (item, signal) => loadPhoto(item, signal, limits), failed);
+  const decoder = new PhotoDecoder();
+  const list = new Playlist(items, initial, (item, signal) => decoder.load(item, signal, limits), failed, releasePixels);
   const active = layer => session.renderState.layers?.includes(layer);
   const submit = layer => session.updateRenderState({ layers: layer ? [layer, overlay] : [overlay] });
   const transform = () => new XRRigidTransform(center(anchor, dm/10), anchor.orientation);
   function reposition() {
+    const { position, size } = loadingIndicator(anchor, dm/10);
+    spinner = { model: new XRRigidTransform(position, anchor.orientation).matrix, size, phase: 0 };
     if (current) current.layer.transform = transform();
     if (candidate) candidate.layer.transform = transform();
   }
@@ -97,12 +110,16 @@ export async function run(session, gl, items, initial, onExit, report) {
     if (!same(decoded, size) && !quality)
       quality = decoded.width > max || decoded.height > max ? 'Texture limit' : 'Viewport limit';
 
+    image.task ??= beginUpload(gl, image);
     let pair;
-    try { pair = upload(gl, image); }
+    try { pair = image.task.step(); }
     catch (error) {
+      image.task = null;
       if (error.code && error.code !== gl.OUT_OF_MEMORY) throw error;
       return retry(size, 'GPU memory limit', smaller(size));
     }
+    if (!pair) return;
+    image.task = null;
     const metrics = screenSize(w,h);
     let layer;
     try {
@@ -157,10 +174,10 @@ export async function run(session, gl, items, initial, onExit, report) {
     if (image.fallback) notes.push('Mipmaps unavailable');
     if (notes.length) notify(notes.join(' · '));
     else if (message !== 'A next · B previous') until = 0;
-    console.info('Stereo dimensions', {
-      original: image.w + '×' + image.h, decoded: format(image.decoded),
-      uploaded: format(size), layerPerEye: format(ports[0]),
-    });
+    const dimensions = [image.w + '×' + image.h, format(image.decoded), format(size), format(ports[0])].join(' / ');
+    if (dimensions !== lastDimensions)
+      console.debug('Original / decoded / uploaded / per eye', dimensions);
+    lastDimensions = dimensions;
   }
 
   function pointer(frame, source) {
@@ -184,7 +201,7 @@ export async function run(session, gl, items, initial, onExit, report) {
     } else inactive = 0;
     if (!anchor) {
       anchor = capture(pose.transform);
-      panelMatrix = new XRRigidTransform(center(anchor,.9,.28), anchor.orientation).matrix;
+      panelMatrix = new XRRigidTransform(panelCenter(anchor), anchor.orientation).matrix;
       reposition();
     }
     for (const layer of retired) {
@@ -205,28 +222,37 @@ export async function run(session, gl, items, initial, onExit, report) {
       projectionSize = [2*Math.min(...ports.map(v => v.width)), Math.min(...ports.map(v => v.height))];
     }
     if (list.pending) {
-      // Keep the decoded pair for a bounded retry if allocation throws.
       allocate(list.pending);
-      list.pending = null;
+      if (list.pending && !list.pending.task) {
+        releasePixels(list.pending);
+        list.pending = null;
+      }
     }
     present(frame);
+    const loading = list.running || list.pending || candidate;
+    spinner.phase = (now % 950) / 950;
     draw.controls(pose.views, subs, panelMatrix, hit,
-      now < until ? 1 : Math.max(.12, Math.min(1, 1 - (now-lastActive-2200)/900)), {
+      now < until ? 1 : Math.max(0, Math.min(1, 1 - (now-lastActive-2200)/900)), {
         dm, hover: hit?.direction, count: (list.cursor+1) + ' / ' + items.length,
-        message: now < until ? message : (list.running || candidate ? 'Loading…' : ''),
-      });
+        message: now < until ? message : '',
+      }, loading ? spinner : null);
   }
 
   function cleanup() {
     if (ended) return;
     ended = true;
+    if (frameId !== undefined) session.cancelAnimationFrame?.(frameId);
     list.stop();
+    decoder.reset();
     events.abort();
     buttons.reset();
     release(candidate);
     release(current);
     for (const layer of new Set([...retired, current?.layer, candidate?.layer, overlay])) destroy(layer);
+    retired.clear();
+    current = candidate = overlay = null;
     draw?.destroy();
+    draw = binding = null;
     onExit(list.cursor, reason);
   }
   function close(detail) {
@@ -238,7 +264,7 @@ export async function run(session, gl, items, initial, onExit, report) {
   }
   function loop(_, frame) {
     if (closing || ended) return;
-    session.requestAnimationFrame(loop);
+    frameId = session.requestAnimationFrame(loop);
     try {
       render(frame);
       failures = 0;
@@ -264,7 +290,8 @@ export async function run(session, gl, items, initial, onExit, report) {
       throw Error('WebXR stereo layers unavailable');
     afterXR('binding setup');
     draw = renderer(gl);
-    overlay = binding.createProjectionLayer({ textureType: 'texture' });
+    // The projection layer contains only controls. Leave photo resolution intact.
+    overlay = binding.createProjectionLayer({ textureType: 'texture', scaleFactor: .7 });
     afterXR('projection creation');
     overlay.blendTextureSourceAlpha = true;
     submit();
@@ -274,6 +301,6 @@ export async function run(session, gl, items, initial, onExit, report) {
     listen(session,'inputsourceschange', () => buttons.reset());
     notify('A next · B previous', 5500);
     request();
-    session.requestAnimationFrame(loop);
+    frameId = session.requestAnimationFrame(loop);
   } catch (error) { close('Cannot start WebXR layers — ' + error.message); }
 }

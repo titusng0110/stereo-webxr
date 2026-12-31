@@ -47,8 +47,16 @@ export function center({ position, fx, fz }, distance, drop = 0) {
 
 export const panel = { width: .62, height: .21, offset: .085, side: .075 };
 
+export const panelCenter = anchor => center(anchor, .9, .54);
+
+// Stay just in front of the photo with a constant apparent size at 1–8 m.
+export function loadingIndicator(anchor, distance) {
+  const depth = distance * .98;
+  return { position: center(anchor, depth, -.04 * depth), size: .072 * depth };
+}
+
 export function intersect(anchor, { matrix: m }) {
-  const p = center(anchor, .9, .28);
+  const p = panelCenter(anchor);
   const { fx, fz } = anchor;
   const forward = -fx*m[8] - fz*m[10];
   if (forward < 1e-5) return null;

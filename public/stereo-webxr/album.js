@@ -103,8 +103,8 @@ export class Playlist {
   generation = 0;
   running = false;
 
-  constructor(items, initial, load, failed) {
-    Object.assign(this, { items, cursor: initial, load, failed });
+  constructor(items, initial, load, failed, release = () => {}) {
+    Object.assign(this, { items, cursor: initial, load, failed, release });
   }
 
   move(delta) {
@@ -117,6 +117,7 @@ export class Playlist {
   request() {
     this.generation++;
     this.abort?.abort();
+    if (this.pending) this.release(this.pending);
     this.pending = null;
     if (!this.running) this.drain();
   }
@@ -129,11 +130,13 @@ export class Playlist {
       try {
         const result = await this.load(this.items[cursor], this.abort.signal);
         if (generation === this.generation) this.pending = result;
+        else this.release(result);
       } catch (error) {
         if (generation === this.generation) this.failed(error);
       }
       if (generation === this.generation) break;
     }
+    this.abort = null;
     this.running = false;
   }
 
@@ -141,6 +144,7 @@ export class Playlist {
     this.stopped = true;
     this.generation++;
     this.abort?.abort();
+    if (this.pending) this.release(this.pending);
     this.pending = null;
   }
 }

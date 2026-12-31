@@ -19,9 +19,21 @@ in highp vec2 uv;
 uniform sampler2D image;
 uniform bool overlay;
 uniform vec2 pointer, size;
-uniform float opacity;
+uniform float opacity, phase;
 out vec4 color;
 void main() {
+  if (overlay && phase >= 0.) {
+    vec2 q = uv - .5;
+    float r = length(q);
+    float aa = max(fwidth(r), .002);
+    float disk = 1. - smoothstep(.47 - aa, .47 + aa, r);
+    float ring = 1. - smoothstep(.043 - aa, .043 + aa, abs(r - .31));
+    float sweep = fract(atan(q.y, q.x) / 6.2831853 - phase);
+    float light = smoothstep(.12, .95, sweep);
+    vec4 ink = mix(vec4(.16,.25,.27,1.), vec4(.57,.94,.82,1.), light);
+    color = disk * mix(vec4(.024,.048,.061,.88), ink, ring);
+    return;
+  }
   color = texture(image, uv);
   if (overlay) {
     color.rgb *= color.a;
@@ -80,40 +92,71 @@ function bind(gl, tex, min = gl.LINEAR) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
 }
 
-export function upload(gl, { pixels, size, policy }) {
+// A large pair can be 192 MB before mipmaps. Limit how much gets submitted
+// in any one XR callback and keep the previous photo intact until both eyes
+// are complete. The caller owns the result only after step() returns a pair.
+export function beginUpload(gl, { pixels, size, policy }) {
   const width = size.width / 2, height = size.height;
-  const length = width * height * 4;
-  function pair(mips) {
-    const textures = [];
+  const rowBytes = width * 4;
+  const batchRows = Math.max(1, Math.floor(8 * 1024 * 1024 / rowBytes));
+  let textures = [], row = 0, mips = policy.mipmaps;
+
+  function cancel() {
+    for (const texture of textures) gl.deleteTexture(texture);
+    textures = [];
+    row = 0;
+  }
+  function step() {
     try {
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      for (const offset of [0, length]) {
-        const texture = gl.createTexture();
-        if (!texture) throw Error('Texture allocation failed');
-        textures.push(texture);
-        bind(gl, texture, mips ? gl[policy.minFilter] : gl.LINEAR);
-        const levels = mips ? 1 + Math.floor(Math.log2(Math.max(width, height))) : 1;
-        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, width, height);
-        check(gl, 'Texture allocation');
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
-          new Uint8Array(pixels, offset, length));
-        if (mips) gl.generateMipmap(gl.TEXTURE_2D);
+      let budget = batchRows;
+      while (budget > 0) {
+        if (!row) {
+          const texture = gl.createTexture();
+          if (!texture) throw Error('Texture allocation failed');
+          textures.push(texture);
+          bind(gl, texture, mips ? gl[policy.minFilter] : gl.LINEAR);
+          const levels = mips ? 1 + Math.floor(Math.log2(Math.max(width, height))) : 1;
+          gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, width, height);
+          check(gl, 'Texture allocation');
+        } else gl.bindTexture(gl.TEXTURE_2D, textures.at(-1));
+
+        const count = Math.min(budget, height - row);
+        const offset = ((textures.length - 1) * height + row) * rowBytes;
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, width, count, gl.RGBA, gl.UNSIGNED_BYTE,
+          new Uint8Array(pixels, offset, count * rowBytes));
+        row += count;
+        budget -= count;
+        if (row === height && mips) gl.generateMipmap(gl.TEXTURE_2D);
         check(gl, 'Photo upload');
+        if (row === height) {
+          if (textures.length === 2) {
+            const result = { textures, fallback: policy.mipmaps && !mips };
+            textures = [];
+            return result;
+          }
+          row = 0;
+          if (height > batchRows) break;
+        }
       }
-      return { textures, fallback: policy.mipmaps && !mips };
     } catch (error) {
-      textures.forEach(t => gl.deleteTexture(t));
-      throw error;
+      cancel();
+      if (!mips || gl.isContextLost() || error.code === gl.INVALID_ENUM) throw error;
+      mips = false;
     } finally {
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     }
+    return null;
   }
-  try { return pair(policy.mipmaps); }
-  catch (error) {
-    if (!policy.mipmaps || gl.isContextLost() || error.code === gl.INVALID_ENUM) throw error;
-    return pair(false);
-  }
+  return { step, cancel };
+}
+
+export function upload(gl, image) {
+  const task = beginUpload(gl, image);
+  let pair;
+  do { pair = task.step(); } while (!pair);
+  return pair;
 }
 
 // Called only for a verified stereo-left-right, non-array quad. Some runtimes
@@ -211,53 +254,76 @@ function paint(ctx, { dm, hover, count, message }) {
 // behind after a pass, even when the runtime rejects an attachment.
 export function renderer(gl) {
   const shader = program(gl);
-  const uniform = Object.fromEntries(['overlay','projection','view','model','opacity','pointer','size']
+  const uniform = Object.fromEntries(['overlay','projection','view','model','opacity','pointer','size','phase']
     .map(key => [key, gl.getUniformLocation(shader, key)]));
   const fbo = gl.createFramebuffer();
   const ui = gl.createTexture();
   const ctx = new OffscreenCanvas(1240, 420).getContext('2d', { willReadFrequently: true });
   let last;
-  // Detailed checks on startup and retries only. Avoid repeatedly querying
-  // the driver between every draw command in the healthy steady state.
+  // Both eyes usually share a single swapchain target. Keep it bound for
+  // both draws to avoid a second framebuffer transition on tiled GPUs.
   const verified = new Set();
   const attach = target => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
-  function pass(sub, v, texture, overlay, eye) {
-    const label = (overlay ? 'Controls ' : 'Photo ') + eye;
+  function pass(subs, ports, textures, views, model, opacity, spinner) {
+    const label = views ? 'Controls' : 'Photo';
     const detailed = !verified.has(label);
+    let target;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     try {
-      attach(sub.colorTexture);
-      if (detailed) check(gl, label + ' attachment');
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
-        throw Error(label + ' framebuffer incomplete');
-      gl.viewport(v.x, v.y, v.width, v.height);
-      if (overlay) {
-        gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(v.x, v.y, v.width, v.height);
-        gl.clearColor(0,0,0,0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        if (detailed) check(gl, label + ' clear');
+      if (views) gl.enable(gl.SCISSOR_TEST);
+      for (let i = 0; i < subs.length; i++) {
+        const sub = subs[i];
+        const v = ports ? ports[i] : sub.viewport;
+        const eye = detailed ? label + (i ? ' right' : ' left') : '';
+        if (!target || target !== sub.colorTexture) {
+          target = sub.colorTexture;
+          attach(target);
+          if (detailed) check(gl, eye + ' attachment');
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+            throw Error(label + ' framebuffer incomplete');
+        }
+        gl.viewport(v.x, v.y, v.width, v.height);
+        if (views) {
+          gl.scissor(v.x, v.y, v.width, v.height);
+          gl.clearColor(0,0,0,0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          if (detailed) check(gl, eye + ' clear');
+          if (!opacity && !spinner) continue;
+          gl.uniformMatrix4fv(uniform.projection, false, views[i].projectionMatrix);
+          gl.uniformMatrix4fv(uniform.view, false, views[i].transform.inverse.matrix);
+          gl.bindTexture(gl.TEXTURE_2D, ui);
+          if (opacity) {
+            gl.uniform1f(uniform.phase, -1);
+            gl.uniform2f(uniform.size, panel.width, panel.height);
+            gl.uniformMatrix4fv(uniform.model, false, model);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          }
+          if (spinner) {
+            gl.uniform1f(uniform.phase, spinner.phase);
+            gl.uniform2f(uniform.size, spinner.size, spinner.size);
+            gl.uniformMatrix4fv(uniform.model, false, spinner.model);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          }
+        } else {
+          gl.bindTexture(gl.TEXTURE_2D, textures[i]);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        if (detailed) check(gl, eye + ' draw');
       }
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      if (detailed) check(gl, label + ' draw');
     } finally {
       attach(null);
-      gl.disable(gl.SCISSOR_TEST);
+      if (views) gl.disable(gl.SCISSOR_TEST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.bindTexture(gl.TEXTURE_2D, null);
-      if (detailed) check(gl, label + ' cleanup');
     }
-    if (!detailed) {
-      const code = gl.getError();
-      if (code) {
-        verified.delete(label);
-        check(gl, label + ' pass', code);
-      }
-    } else verified.add(label);
+    const code = gl.getError();
+    if (code) {
+      verified.delete(label);
+      check(gl, label + ' pass', code);
+    }
+    verified.add(label);
   }
   gl.useProgram(shader);
-  gl.uniform2f(uniform.size, panel.width, panel.height);
   for (const flag of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.SCISSOR_TEST]) gl.disable(flag);
   bind(gl, ui);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, ctx.canvas.width, ctx.canvas.height);
@@ -276,33 +342,28 @@ export function renderer(gl) {
   return {
     photo(subs, ports, textures) {
       gl.uniform1i(uniform.overlay, 0);
-      subs.forEach((s,i) => pass(s,ports[i],textures[i],false,i ? 'right' : 'left'));
+      pass(subs, ports, textures);
     },
-    controls(views, subs, model, hit, opacity, info) {
-      const key = JSON.stringify(info);
-      if (key !== last) {
+    controls(views, subs, model, hit, opacity, info, spinner) {
+      if (opacity && (!last || info.dm !== last.dm || info.hover !== last.hover ||
+          info.count !== last.count || info.message !== last.message)) {
         paint(ctx, info);
         // Use the same typed-array path as the photos. Avoid a browser
         // canvas-to-texture conversion while XR owns the swapchain.
-        const { width, height } = ctx.canvas;
-        const pixels = ctx.getImageData(0, 0, width, height).data;
+        // Navigation and hover only change the small central control strip.
+        const full = !last || info.message !== last.message;
+        const [x,y,width,height] = full ? [0,0,1240,420] : [350,114,540,192];
+        const pixels = ctx.getImageData(x,y,width,height).data;
         gl.bindTexture(gl.TEXTURE_2D, ui);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
           new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
         check(gl, 'Panel upload');
-        last = key;
+        last = info;
       }
       gl.uniform1i(uniform.overlay, 1);
       gl.uniform1f(uniform.opacity, opacity);
       gl.uniform2f(uniform.pointer, hit?.x ?? 2, -(hit?.y ?? 2));
-      gl.uniformMatrix4fv(uniform.model, false, model);
-      for (let i = 0; i < views.length; i++) {
-        const view = views[i];
-        gl.uniformMatrix4fv(uniform.projection, false, view.projectionMatrix);
-        gl.uniformMatrix4fv(uniform.view, false, view.transform.inverse.matrix);
-        const sub = subs[i];
-        pass(sub, sub.viewport, ui, true, view.eye ?? i);
-      }
+      pass(subs, null, null, views, model, opacity, spinner);
     },
     destroy,
   };

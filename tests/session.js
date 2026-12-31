@@ -1,6 +1,6 @@
 // Playwright serializes this function into the test page. These test doubles
 // use WebGL 2 textures, with a one-frame delay for render-state activation.
-export async function exerciseSession() {
+export async function exerciseSession(stressCount = 0) {
   const { run } = await import('./xr.js');
   const { Album } = await import('./album.js');
   const album = new Album();
@@ -11,9 +11,9 @@ export async function exerciseSession() {
   let panelUploads = 0, viewReads = 0, faults = 0;
   const upload = gl.texSubImage2D.bind(gl);
   gl.texSubImage2D = (...args) => {
-    if (args[4] === 1240) {
+    if (args[4] === 1240 || (args[4] === 540 && args[5] === 192)) {
       check(args[8] instanceof Uint8Array, 'Expected raw panel pixels');
-      if (++panelUploads === 1) {
+      if (++panelUploads === 1 && !stressCount) {
         gl.enable(0xffff); // Fail the very first panel upload with 1280.
         return;
       }
@@ -78,11 +78,13 @@ export async function exerciseSession() {
     async end() { this.dispatchEvent(new Event('end')); },
   });
   const identity = new XRRigidTransform();
-  const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:identity.matrix,transform:{inverse:identity}}));
+  const projection = identity.matrix.slice();
+  projection[10] = .1;
+  const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:projection,transform:{inverse:identity}}));
   let head = null;
   const frame = {
     getViewerPose:()=>head && {views, transform:head},
-    getPose:()=>({transform:new XRRigidTransform({x:.085,y:-.28})}),
+    getPose:()=>({transform:new XRRigidTransform({x:.085,y:-.54})}),
   };
   const tick = () => {
     if (session.pending) { session.renderState=session.pending; session.pending=null; }
@@ -105,6 +107,60 @@ export async function exerciseSession() {
   const other = {name:'another.jpg',readBlob:async()=>blob};
   const items = [album.items[0],bad,album.items[1],other,slow];
   const start = index => run(session,gl,items,index,(i,reason)=>{exit={i,reason};},e=>errors.push(e));
+  if (stressCount) {
+    const live = {}, peak = {};
+    for (const type of ['Texture','Program','Framebuffer']) {
+      const create = gl['create'+type].bind(gl), remove = gl['delete'+type].bind(gl);
+      live[type] = peak[type] = 0;
+      gl['create'+type] = (...args) => {
+        peak[type] = Math.max(peak[type], ++live[type]);
+        return create(...args);
+      };
+      gl['delete'+type] = resource => { live[type]--; remove(resource); };
+    }
+    let delivered = 0, workers = 0, lastBuffer, decoderCount = 0, maxDecoders = 0;
+    const Worker = window.Worker;
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options);
+        if (!String(url).endsWith('/worker.js')) return;
+        this.decoder = true;
+        workers++;
+        maxDecoders = Math.max(maxDecoders, ++decoderCount);
+        this.addEventListener('message', ({data}) => {
+          lastBuffer = data.pixels;
+          delivered++;
+        });
+      }
+      terminate() {
+        if (this.decoder) decoderCount--;
+        super.terminate();
+      }
+    };
+    const large = new OffscreenCanvas(4096,1025);
+    large.getContext('2d').fillRect(0,0,4096,1025);
+    const big = await large.convertToBlob({type:'image/jpeg'});
+    const group = [album.items[0],album.items[1],other,other];
+    items.length=0;
+    for (let i=0;i<20;i++) items.push(i===19 ? {name:'big.jpg',readBlob:async()=>big} : group[i%4]);
+    source.gamepad.buttons[4]={pressed:false};
+    head = identity;
+    await start(0);
+    for (let i=0;i<stressCount;i++) {
+      if (i) next();
+      await until(()=>delivered===i+1 && lastBuffer?.byteLength===0);
+      tick(); tick();
+      check(live.Texture===5 && live.Program===1 && live.Framebuffer===1,
+        'Unexpected steady state at '+i+' '+JSON.stringify(live));
+      check(decoderCount<=1 && creates-releases===1,'Worker or layer retained');
+    }
+    await session.end();
+    window.Worker = Worker;
+    check(decoderCount===0 && Object.values(live).every(n=>n===0) && releases===creates+1,'Resources left on exit');
+    check(peak.Texture<=8 && maxDecoders===1 && !errors.length,'Resource peak');
+    await album.dispose();
+    return {delivered,workers,creates,releases,peak,live,maxDecoders};
+  }
   await start(0);
   tick();
   check(!creates,'Allocated before pose');
@@ -121,14 +177,23 @@ export async function exerciseSession() {
     session.renderState.layers.at(-1).colorTexture, 0);
   for (const offset of [0,256]) {
     const rgba = new Uint8Array(4);
-    // Identity view/projection maps the panel center to (128,92).
-    gl.readPixels(offset+128,92,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    // Identity view/projection maps the panel center to (128,59).
+    gl.readPixels(offset+128,59,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing panel pixels');
+    gl.readPixels(offset+128,92,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]===0,'Old panel position still blocked');
+    gl.readPixels(offset+128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]>190,'Missing loading spinner above center');
     gl.readPixels(offset+12,12,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Overlay hides the photograph');
   }
-  gl.deleteFramebuffer(fbo);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   await until(()=>copies>0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  const cleared = new Uint8Array(4);
+  gl.readPixels(128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
+  check(cleared[3]===0,'Spinner still present after commit');
+  gl.deleteFramebuffer(fbo);
   check(panelUploads>=1 && gl.getError()===gl.NO_ERROR,'Panel upload and XR boundary recovery');
   const first = session.renderState.layers[0];
   check(first.transform.position.z===-3,'Initial transform');
@@ -172,7 +237,7 @@ export async function exerciseSession() {
   check(exit.reason.includes('context lost') && releases===5,'Context loss cleanup');
   exit=null;
   await start(4);
-  faults=3;
+  faults=6; // Panel + spinner each frame.
   tick(); tick(); tick();
   check(exit?.reason.includes('Controls left draw — INVALID_ENUM (1280)'),'Persistent GL errors must remain visible');
   stale.resolve(blob);

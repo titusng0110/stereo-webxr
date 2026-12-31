@@ -139,6 +139,7 @@ try {
   });
   await writeFile('test-results/eye-chart.jpg',Buffer.from(chart,'base64'));
   console.log("Simulated XR lifecycle", await page.evaluate(exerciseSession));
+  if (process.env.STRESS) console.log('Navigation stress', await page.evaluate(exerciseSession,Number(process.env.STRESS)));
   assert.deepEqual(errors,[]);
   for(const [method,request] of requests) {
     assert.equal(method,'GET');

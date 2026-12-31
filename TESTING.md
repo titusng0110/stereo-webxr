@@ -1,5 +1,22 @@
 # Stereo release verification
 
+## Album performance and VR controls
+
+The user confirmed the previous viewport fix on Quest 3 and reported progressive lag during browsing. The revised build passed 21 Node tests, including incremental upload cancellation, row offsets, the 8 MiB per-frame transfer budget and controller hits at the new position. All eight large JPEG runs passed, including a check on every output row of each eye. The 12000 × 4000 baseline JPEG used 4,063,232 bytes of WASM linear memory plus a single 192,000,000-byte output buffer. This excludes file input, GPU allocations and browser overhead.
+
+Chrome ran the following stress tests using real JPEG decoding, ZIP extraction and WebGL 2 with simulated XR input and swapchains. Each sequence cycled through loose and zipped photos, equal and changing dimensions, and a 4096 × 1025 image every 20 loads. The large threshold fixtures ran separately.
+
+| Run | Loads | Decoder workers started | Photo layers created | Layers released including overlay |
+| --- | ---: | ---: | ---: | ---: |
+| Local | 500 | 16 | 275 | 276 |
+| Live HTTPS | 200 | 7 | 110 | 111 |
+
+Only one decoder worker was active at once. Every delivered pixel buffer detached after upload. After each change there were five live textures including the simulated XR targets, one program and one framebuffer. Texture count peaked at eight during transitions. All tracked GPU resources, simulated layers and decoder workers returned to zero on exit. This checks ownership and object lifetimes, not physical GPU memory use or frame rate on Quest.
+
+Both eye buffers showed the lower panel, transparency at the former panel position and a spinner above center while loading. It cleared after commit. Physical headset performance and comfort still need verification.
+
+All 16 HTTPS responses matched the staged viewer.
+
 ## Stereo viewport fix
 
 The Quest user reported an ambiguous viewport after the panel fix. The exact headset rectangles were unavailable. The viewer now snapshots each subimage and uses the packed color attachment size to resolve duplicate or empty viewports on a shared stereo-left-right quad. It still uses valid adjacent eye rectangles directly. Unresolved layouts report texture, viewport and request dimensions.

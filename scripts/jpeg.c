@@ -8,6 +8,8 @@
 
 __attribute__((import_module("env"), import_name("fail"), noreturn))
 void fail(int code);
+__attribute__((import_module("env"), import_name("emitRows")))
+void emit_rows(unsigned char *pixels, int y, int rows, int stride);
 static void fatal(j_common_ptr c) { fail(c->err->msg_code == JERR_OUT_OF_MEMORY ? 2 : 1); }
 static void warning(j_common_ptr c, int level) { if (level < 0) fail(1); }
 static void *alloc(size_t bytes) {
@@ -47,9 +49,15 @@ static unsigned char pixel(float f) {
     return f <= 0 ? 0 : f >= 255 ? 255 : (unsigned char)(f + .5f);
 }
 
-// Output is two contiguous top-down RGBA images. Even for enormous JPEGs
-// only a single unscaled scanline crosses the decoder boundary.
-unsigned char *decode(unsigned char *data, int length, int sw, int sh, int w, int h) {
+// Deliver small strips directly into the transferable output buffer. Each
+// strip holds consecutive left rows followed by the corresponding right rows.
+#define STRIP 32
+static void flush_strip(unsigned char *strip, int y, int h) {
+    int rows = y%STRIP + 1;
+    if (rows == STRIP || y+1 == h) emit_rows(strip, y+1-rows, rows, h < STRIP ? h : STRIP);
+}
+
+void decode(unsigned char *data, int length, int sw, int sh, int w, int h) {
     struct jpeg_decompress_struct c;
     struct jpeg_error_mgr err;
     c.err = jpeg_std_error(&err);
@@ -63,15 +71,17 @@ unsigned char *decode(unsigned char *data, int length, int sw, int sh, int w, in
     c.out_color_space = JCS_RGB;
     jpeg_start_decompress(&c);
     if (c.output_width != sw || c.output_height != sh || c.output_components != 3) fail(1);
-    unsigned char *output = alloc(w*h*4), *row = alloc(sw*3);
+    int stride = h < STRIP ? h : STRIP;
+    unsigned char *output = alloc(w*stride*4), *row = alloc(sw*3);
     int half = w/2;
     if (sw == w && sh == h) {
         for (int y = 0; y < h; y++) {
             if (jpeg_read_scanlines(&c, &row, 1) != 1) fail(1);
             for (int x = 0; x < w; x++) {
-                unsigned char *p = output + 4*((x/half*h + y)*half + x%half);
+                unsigned char *p = output + 4*((x/half*stride + y%STRIP)*half + x%half);
                 p[0] = row[3*x]; p[1] = row[3*x+1]; p[2] = row[3*x+2]; p[3] = 255;
             }
+            flush_strip(output, y, h);
         }
     } else {
         int rows = 0;
@@ -102,12 +112,12 @@ unsigned char *decode(unsigned char *data, int length, int sw, int sh, int w, in
                     float f = v.weights[i];
                     a+=p[0]*f; b+=p[1]*f; d+=p[2]*f;
                 }
-                unsigned char *p = output + 4*((x/half*h + y)*half + x%half);
+                unsigned char *p = output + 4*((x/half*stride + y%STRIP)*half + x%half);
                 p[0]=pixel(a); p[1]=pixel(b); p[2]=pixel(d); p[3]=255;
             }
+            flush_strip(output, y, h);
         }
     }
     jpeg_finish_decompress(&c);
     jpeg_destroy_decompress(&c);
-    return output;
 }

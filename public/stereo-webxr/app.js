@@ -16,10 +16,14 @@ function update() {
 }
 function report(detail) {
   const details = document.querySelector('details');
+  const warnings = details.querySelector('ul');
+  // Keep repeated visits to a broken photo from growing the DOM forever.
+  if (warnings.lastElementChild?.textContent === detail) return;
+  if (warnings.childElementCount >= 50) warnings.firstElementChild.remove();
   const li = document.createElement('li');
   li.textContent = detail;
-  details.querySelector('ul').append(li);
-  details.querySelector('summary').textContent = plural(details.querySelectorAll('li').length, 'file warning');
+  warnings.append(li);
+  details.querySelector('summary').textContent = plural(warnings.childElementCount, 'recent file warning');
   details.hidden = false;
 }
 for (const id of ['add','all']) get(id).onclick = () => {
