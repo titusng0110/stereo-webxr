@@ -81,16 +81,17 @@ export async function exerciseSession(stressCount = 0) {
   });
   const identity = new XRRigidTransform();
   const projection = identity.matrix.slice();
-  projection[0] = projection[5] = .8;
+  projection[0] = projection[5] = .55;
   projection[10] = .1;
   const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:projection,transform:{inverse:identity}}));
   let head = null;
   // Independent reference rays for a square photo at the captured heading.
-  function aim(panel,x,y,d=3.8,origin=0) {
+  function aim(panel,x,y,d=3.6,origin=0) {
     const side=panel==='side';
-    const angle=Math.atan2(2.5,d)+5*Math.PI/180+Math.atan2(side ? .21 : .18,1.2);
+    const angle=Math.atan2(2.5,d)+4*Math.PI/180+Math.atan2(side ? .238 : .204,1.7);
+    x*=17/15; y*=17/15;
     const s=Math.sin(angle), c=Math.cos(angle);
-    const dx=side?1.2*s+x*c:x,dy=side?y:-1.2*s+y*c,dz=side?-1.2*c+x*s:-1.2*c-y*s;
+    const dx=side?1.7*s+x*c:x,dy=side?y:-1.7*s+y*c,dz=side?-1.7*c+x*s:-1.7*c-y*s;
     const length=Math.hypot(dx,dy,dz);
     const ray=new XRRigidTransform({x:origin});
     ray.matrix.set([-dx/length,-dy/length,-dz/length],8);
@@ -254,7 +255,7 @@ export async function exerciseSession(stressCount = 0) {
     check(rgba[3]===0,'Gap above navigation panel is blocked');
     gl.readPixels(offset+180,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Gap left of settings panel is blocked');
-    gl.readPixels(offset+128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+128,138,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>190,'Missing loading spinner above center');
     gl.readPixels(offset+12,12,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]===0,'Overlay hides the photograph');
@@ -282,18 +283,18 @@ export async function exerciseSession(stressCount = 0) {
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,
     session.renderState.layers.at(-1).colorTexture,0);
   const cleared = new Uint8Array(4);
-  gl.readPixels(128,143,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
+  gl.readPixels(128,138,1,1,gl.RGBA,gl.UNSIGNED_BYTE,cleared);
   check(cleared[3]===0,'Spinner still present after commit');
   gl.deleteFramebuffer(fbo);
   check(panelUploads>=1 && gl.getError()===gl.NO_ERROR,'Panel upload and XR boundary recovery');
-  check(first.transform.position.z===-3.8,'Initial transform');
+  check(first.transform.position.z===-3.6,'Initial transform');
   head = new XRRigidTransform({x:1});
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
   tick();
-  check(first.transform.position.z===-4.0 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
+  check(first.transform.position.z===-3.8 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
   head = new XRRigidTransform({x:1.6,z:-1.4});
   tick();
-  check(Math.abs(first.transform.position.x-.6)<1e-5 && Math.abs(first.transform.position.z+4.4)<1e-5,
+  check(Math.abs(first.transform.position.x-.6)<1e-5 && Math.abs(first.transform.position.z+4.2)<1e-5,
     'Translation did not stop at box boundary');
   head = new XRRigidTransform({x:1});
   space.dispatchEvent(new Event('reset'));
@@ -315,7 +316,7 @@ export async function exerciseSession(stressCount = 0) {
   check(session.renderState.layers[0]===first && creates===1 && releases===0,'Fixed layer reuse');
   next();
   check(stale && !stale.signal.aborted,'Started pending load');
-  ray = aim('side',0,-.055,4.0,1);
+  ray = aim('side',0,-.055,3.8,1);
   tick();
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
   check(exit?.reason==='','Exit VR did not return to the album');
@@ -328,7 +329,7 @@ export async function exerciseSession(stressCount = 0) {
   shrink=false;
   tick();
   check(session.renderState.layers[0].viewPixelWidth===64,'Reentry');
-  check(session.renderState.layers[0].transform.position.z===-3.8,'Reentry distance');
+  check(session.renderState.layers[0].transform.position.z===-3.6,'Reentry distance');
   gl.canvas.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
   check(exit.reason.includes('context lost') && releases===4,'Context loss cleanup');
   exit=null;
@@ -346,7 +347,7 @@ export async function exerciseSession(stressCount = 0) {
   const left = {hand:{},handedness:'left',targetRayMode:'tracked-pointer',profiles:['generic-hand-select']};
   const right = {...left,handedness:'right',gamepad:{buttons:[{pressed:false}]}};
   const fire = (name,inputSource) => session.dispatchEvent(Object.assign(new Event(name),{inputSource,frame}));
-  function pinch(hand,x,y,panel='nav',distance=3.8) {
+  function pinch(hand,x,y,panel='nav',distance=3.6) {
     ray=aim(panel,x,y,distance);
     fire('selectstart',hand);
     const count=reads.length;
@@ -377,8 +378,8 @@ export async function exerciseSession(stressCount = 0) {
   check(reads.join(',')==='1,40,1,17,18,39','Duplicate or indirect loads');
   pinch(left,-.14,.055,'side');
   tick();
-  check(session.renderState.layers[0].transform.position.z===-3.6,'Pinch distance');
-  pinch(right,0,-.055,'side',3.6);
+  check(session.renderState.layers[0].transform.position.z===-3.4,'Pinch distance');
+  pinch(right,0,-.055,'side',3.4);
   check(exit?.i===38 && !exit.reason,'Pinch exit');
 
   exit=null;

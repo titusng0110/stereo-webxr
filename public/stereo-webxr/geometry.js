@@ -48,15 +48,18 @@ export function center({ position, fx, fz }, distance, drop = 0) {
   return { x: position.x + distance * fx, y: position.y - drop, z: position.z + distance * fz };
 }
 
-// Dimensions in metres, measured to the visible panel edges. The two
-// rectangles share one texture atlas but have independent 3D transforms.
+// Keep layout and texture coordinates fixed. Scale the model axes for
+// rendering, hit tests and pointer beams without increasing atlas storage.
 export const navigation = { width: .90, height: .36 };
 export const settings = { width: .42, height: .24 };
-export const panelRadius = 1.2;
-export const panelGap = 5 * Math.PI / 180;
+export const panelRadius = 1.7;
+export const panelGap = 4 * Math.PI / 180;
+// Keep 80% of the old size-to-distance ratio at the new radius.
+const panelScale = .8 * panelRadius / 1.2;
+const inverseScaleSquared = 1 / (panelScale * panelScale);
 
 function makePanel(shape, across) {
-  const half = (across ? shape.width : shape.height)/2;
+  const half = (across ? shape.width : shape.height)*panelScale/2;
   const angle = panelGap + Math.atan2(half,panelRadius);
   return { ...shape, across, buttons:[], matrix:new Float32Array(16),
     cosine:Math.cos(angle), sine:Math.sin(angle) };
@@ -108,8 +111,8 @@ export function photoCenter(anchor, eye, distance, out = {}) {
 
 // Aim at the midpoint of a visible picture edge. Rotate that direction
 // outwards within the plane perpendicular to the projected edge. The extra
-// half-panel angle makes the *near edge*, rather than its center, 5° away.
-// The matrix columns are the local right, up, normal and center in XR space.
+// half-panel angle puts the near edge at the requested angular gap.
+// Columns are scaled right and up, unit normal and center in XR space.
 export function positionPanels(panels, anchor, eye, photo, visible) {
   const {fx,fz}=anchor;
   const dx=photo.x-eye[12], dy=photo.y-eye[13], dz=photo.z-eye[14];
@@ -133,6 +136,10 @@ export function positionPanels(panels, anchor, eye, photo, visible) {
     } else {
       m[4]=-tx; m[5]=-ty; m[6]=-tz;
       m[0]=m[9]*tz-m[10]*ty; m[1]=m[10]*tx-m[8]*tz; m[2]=m[8]*ty-m[9]*tx;
+    }
+    for (let i=0;i<3;i++) {
+      m[i]*=panelScale;
+      m[4+i]*=panelScale;
     }
     m[12]=eye[12]-panelRadius*m[8];
     m[13]=eye[13]-panelRadius*m[9];
@@ -167,7 +174,9 @@ export function intersect(panels, {matrix:m}, dm) {
     const t=(dx*p[8]+dy*p[9]+dz*p[10])/facing;
     if (t<=0 || (hit && t>=hit.t)) continue;
     const a=dx-t*m[8], b=dy-t*m[9], c=dz-t*m[10];
-    const x=a*p[0]+b*p[1]+c*p[2], y=a*p[4]+b*p[5]+c*p[6];
+    // Project onto each scaled axis and divide by its squared length.
+    const x=(a*p[0]+b*p[1]+c*p[2])*inverseScaleSquared;
+    const y=(a*p[4]+b*p[5]+c*p[6])*inverseScaleSquared;
     if (Math.abs(x)>panel.width/2 || Math.abs(y)>panel.height/2) continue;
     hit={panel,x,y,t,button:null};
     for (const button of panel.buttons) {

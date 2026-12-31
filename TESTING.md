@@ -2,6 +2,12 @@
 
 The most recent measurements appear first. Earlier entries document regressions and their fixes. The panel position, controls, default distance and memory policy changed during development. See the [README](README.md) for current behavior and test commands.
 
+## Smaller apparent controls at 1.7 m
+
+The default photo distance is 3.6 m. Both panels are 1.7 m away with 4° gaps. The physical panels grew by 13⅓% compared with the 1.2 m version. Their angular widths and heights decreased by 18.8–19.9%. The same model scale applies to pointing, hit testing and drawing without resizing the texture.
+
+All 33 Node tests passed. Chrome tested the 3.6 m default on entry and re-entry, 3.8 m after pressing + and 3.4 m after pressing −. The simulated perspective preview verified 4° gaps within 0.1° at the midpoint and no overlapping photo pixels in either eye. Physical headset comfort still needs verification.
+
 ## Corrected photo edges on Quest
 
 The first split-panel release put both panels over the picture on Quest. The preview shared the same incorrect assumption as the layout. Both halved the quad dimensions even though WebXR already measures them from the center to each edge. The correction keeps the original submitted photo dimensions and moves the panels outward.
@@ -159,6 +165,6 @@ Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used
 Retest VR entry on a physical Quest after reloading the page. Start with the chart before evaluating image quality.
 
 1. Copy [eye-chart.jpg](tests/eye-chart.jpg) to the headset. Open the live viewer in Quest Browser. Add the chart both loose and in a ZIP. Cover one eye at a time. Left sees L, right sees R. Check upright arrows, round circles and every corner on both entries.
-2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Look down for navigation and right for distance and exit. Verify the gaps stay clear as you lean, change distance or move between landscape and portrait images. Try both controller rays and both hands. Confirm 3.8 → 4.0 → 3.8 m, Previous/Next, numbered jumps, disabled cells, one action per pinch and Exit VR. Check Lower memory and re-enter with the same album.
+2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Look down for navigation and right for distance and exit. Verify the gaps stay clear as you lean, change distance or move between landscape and portrait images. Try both controller rays and both hands. Confirm 3.6 → 3.8 → 3.6 m, Previous/Next, numbered jumps, disabled cells, one action per pinch and Exit VR. Check Lower memory and re-enter with the same album.
 3. Test A/B wrap, holding a button, rapid changes, a broken entry, a new size, system exit during a load and re-entry. Check the headset's actual layer allocation, frame rate, memory pressure and fallback notices with high-resolution albums.
 4. Record Quest Browser version. Compare a plain multiple-file input's FileList length with the viewer's received and eligible counts. Try 100 + 1 + 100 loose files and a 1,000-photo ZIP. The automated tests do not establish a Quest picker limit.

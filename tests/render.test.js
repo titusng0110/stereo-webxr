@@ -91,7 +91,7 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
   const controls = createPanels(40);
   positionPanels(controls,anchor,pose().matrix,center(anchor,3),photoHalfExtents(6000,3000));
-  assert.equal(intersect(controls,pose(),38),null);
+  assert.equal(intersect(controls,pose(),36),null);
   assert.equal(lookingAtPanel(controls[0],pose()),false);
   for(const distance of [1,3,8]) {
     const {position,size}=loadingIndicator(anchor,distance);
@@ -100,10 +100,10 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   }
   const up = pose();
   up.matrix[10] = 0;
-  assert.equal(intersect(controls,up,38),null);
+  assert.equal(intersect(controls,up,36),null);
   assert.equal(capture(up).fz,-1);
-  assert.equal(stepDistance(38,1),40);
-  assert.equal(stepDistance(40,-1),38);
+  assert.equal(stepDistance(36,1),38);
+  assert.equal(stepDistance(38,-1),36);
   assert.equal(stepDistance(10,-1),10);
   assert.equal(stepDistance(80,1),80);
 });
@@ -120,9 +120,9 @@ function ray(eye,at) {
   return {matrix:m};
 }
 
-test('1.2 m panel centers, 5 degree edge gaps, perpendicular faces and all ray targets',()=>{
+test('1.7 m panel centers, 4 degree edge gaps, perpendicular faces and all ray targets',()=>{
   const panels=createPanels(40);
-  for(const yaw of [0,.62,-1.9,Math.PI]) for(const distance of [1,3.8,8]) {
+  for(const yaw of [0,.62,-1.9,Math.PI]) for(const distance of [1,3.6,8]) {
     const start=pose(1,1.6,-2);
     start.matrix[8]=-Math.sin(yaw); start.matrix[10]=Math.cos(yaw);
     const anchor=capture(start);
@@ -134,21 +134,35 @@ test('1.2 m panel centers, 5 degree edge gaps, perpendicular faces and all ray t
         for(const panel of panels) {
           const {across,matrix:m}=panel;
           const centerRay=between(eye,point(m));
-          near(Math.hypot(...centerRay),1.2);
+          near(Math.hypot(...centerRay),1.7);
           near(dot(unit(centerRay),m.slice(8,11)),-1);
           near(dot(m.slice(0,3),m.slice(4,7)),0);
           const edge=[photo.x-(across?fz*shape.halfWidth:0),
             photo.y-(across?0:shape.halfHeight),photo.z+(across?fx*shape.halfWidth:0)];
           const panelEdge=across?point(m,-panel.width/2,0):point(m,0,panel.height/2);
           const gap=Math.acos(dot(unit(between(eye,edge)),unit(between(eye,panelEdge))));
-          near(gap*180/Math.PI,5);
+          near(gap*180/Math.PI,4);
           assert.ok(lookingAtPanel(panel,ray(eye,point(m))));
           for(const button of panel.buttons) {
-            const hit=intersect(panels,ray(eye,point(m,button.x,button.y)),38);
+            const hit=intersect(panels,ray(eye,point(m,button.x,button.y)),36);
             assert.equal(hit?.button,button,'hit '+button.label);
           }
         }
       }
+    }
+  }
+});
+
+test('both panels grow physically but appear about 20 percent smaller at the new viewing distance',()=>{
+  const anchor=capture(pose()), panels=createPanels(40);
+  positionPanels(panels,anchor,pose().matrix,center(anchor,3.6),photoHalfExtents(8000,3000));
+  for(const [i,{matrix:m}] of panels.entries()) {
+    const original=i===0 ? [.90,.36] : [.42,.24];
+    for (const [axis,extent] of original.entries()) {
+      const physical=extent*Math.hypot(...m.slice(4*axis,4*axis+3));
+      near(physical,extent*17/15);
+      const ratio=Math.atan2(physical/2,1.7)/Math.atan2(extent/2,1.2);
+      assert.ok(ratio>.795 && ratio<.815);
     }
   }
 });
@@ -160,11 +174,11 @@ test('virtual translation is clamped to a 2 by 2 metre square in captured axes',
     const anchor=capture(base), {fx,fz}=anchor;
     for (const side of [-3,-1,-.2,0,.4,1,2]) for(const forward of [-4,-.7,0,1,5]) {
       const eye=pose(2-fz*side+fx*forward,1.25,3+fx*side+fz*forward).matrix;
-      const p=photoCenter(anchor,eye,3.8);
+      const p=photoCenter(anchor,eye,3.6);
       const dx=p.x-eye[12], dz=p.z-eye[14];
       near(p.y,1.8);
       near(-fz*dx+fx*dz,-Math.max(-1,Math.min(1,side)));
-      near(fx*dx+fz*dz,3.8-Math.max(-1,Math.min(1,forward)));
+      near(fx*dx+fz*dz,3.6-Math.max(-1,Math.min(1,forward)));
       const close=photoCenter(anchor,eye,1);
       assert.ok(fx*(close.x-eye[12])+fz*(close.z-eye[14])>=.09999);
     }
@@ -173,13 +187,13 @@ test('virtual translation is clamped to a 2 by 2 metre square in captured axes',
 
 test('disabled targets and gaps are inert, and turning does not move the panels',()=>{
   const panels=createPanels(15), anchor=capture(pose()), eye=[0,1.6,0];
-  const head=pose(), photo=center(anchor,3.8), visible=photoHalfExtents(8000,3000);
+  const head=pose(), photo=center(anchor,3.6), visible=photoHalfExtents(8000,3000);
   positionPanels(panels,anchor,head.matrix,photo,visible);
   const prior=panels.map(p=>p.matrix.slice());
   head.matrix[8]=1;head.matrix[10]=0;
   positionPanels(panels,anchor,head.matrix,photo,visible);
   assert.deepEqual(panels.map(p=>p.matrix),prior);
-  const pick=(i,x,y,dm=38)=>intersect(panels,ray(eye,point(panels[i].matrix,x,y)),dm);
+  const pick=(i,x,y,dm=36)=>intersect(panels,ray(eye,point(panels[i].matrix,x,y)),dm);
   assert.equal(pick(1,.14,.055,80).button,null);
   assert.equal(pick(1,-.14,.055,10).button,null);
   assert.equal(pick(0,0,.117).button,null);

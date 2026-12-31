@@ -3,7 +3,7 @@
 export async function layoutPreview(chart) {
   const {createPanels,positionPanels,capture,center,photoHalfExtents} = await import('./geometry.js');
   const {renderer}=await import('./gl.js');
-  const w=1320,h=1120,f=450,cx=456,cy=373,d=3.8;
+  const w=1320,h=1120,f=450,cx=456,cy=373,d=3.6;
   const identity=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
   const anchor=capture({matrix:identity});
   const panels=createPanels(40);
@@ -32,7 +32,7 @@ export async function layoutPreview(chart) {
     const view=identity.slice();
     view[12]=-eyeX;
     views[0].transform.inverse.matrix=view;
-    draw.controls(views,[sub],panels,null,1,{panels,total:40,cursor:16,dm:38},null);
+    draw.controls(views,[sub],panels,null,1,{panels,total:40,cursor:16,dm:36},null);
     gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
     gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -45,7 +45,7 @@ export async function layoutPreview(chart) {
       while(i<Math.min(h-cy,w-cx) && (horizontal?alpha(cx+i,cy):alpha(cx,cy+i))<128) i++;
       const edge=horizontal ? half-f*eyeX/d : half;
       const gap=(Math.atan(i/f)-Math.atan(edge/f))*180/Math.PI;
-      if (eyeX===0 ? Math.abs(gap-5)>.1 : gap<3.5) throw Error('Rendered gap '+gap);
+      if (eyeX===0 ? Math.abs(gap-4)>.1 : gap<3.5) throw Error('Rendered gap '+gap);
     }
   }
   const overlay=document.createElement('canvas');
