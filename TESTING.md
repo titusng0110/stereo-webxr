@@ -1,6 +1,16 @@
 # Stereo release verification
 
-## Automated checks
+## Quest panel upload fix
+
+The first release failed on a user's Quest 3 with “Panel upload GL error 1280”. The old check ran after both runtime calls and a canvas texture upload, so it cannot identify which call produced the error. This revision checks runtime errors separately, uses the projection layer's default depth format, reads each view once per frame and uploads the panel as RGBA bytes. The shader premultiplies its alpha. Transient draw failures have a three-frame limit.
+
+All 18 Node tests passed. Both the local and production Chrome runs injected real WebGL INVALID_ENUM errors during simulated XR layer setup, subimage acquisition, the first panel upload and the first draw. After recovery, readback confirmed visible panel pixels and transparent surroundings in both eyes. Three consecutive app draw failures correctly ended the session with a specific diagnostic. Physical Quest verification of this revision is still pending.
+
+
+
+## Initial release
+
+### Automated checks
 
 All 17 Node tests passed. They cover mixed selections, duplicate names, stable ordering, Store, Deflate, ZIP64, validation failures, cancellation during Deflate and re-reading, lazy access to entry 101 in a 1,000-entry ZIP, additive batches of 100 + 1 + 100, 1,000-item traversal and wraparound, stale loads, geometry, distance, input edges, stereo viewports, JPEG validity, Lanczos3 pixel comparisons, WebGL calls and mip allocation fallback.
 
@@ -15,7 +25,7 @@ Eight large **real JPEG** decodes passed with the same WASM as production. The d
 
 The 8192 × 2731 hardware fit was verified mathematically. The large cases above exercised the CPU decode and resize path. GPU filter decisions used small real textures with each original dimension supplied to the policy.
 
-## Desktop browser and visual checks
+### Desktop browser and visual checks
 
 Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used WebGL 2 with software rendering available. The actual headset compositor was absent.
 
@@ -24,7 +34,7 @@ Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used
 - Checked actual texture filters and counted two mip generations at and below the threshold and zero above it. Simulated delayed layer activation, a missing pose, A held through a bad file, same-size reuse, a smaller runtime target, a distance click with no re-upload, reset, exit during loading, re-entry with A held and synthetic context loss. The re-entry test found and verified a fix for a phantom press.
 - Chrome recorded 42 same-origin viewer GETs in the final run with no upload, third-party request or test filename in any URL. The test instruments the browser page and uses synthetic files only.
 
-## Production
+### Production
 
 - [Launch URL](https://titusng.net/stereo-webxr) returned 307 to [the directory](https://titusng.net/stereo-webxr/), which returned 200. All 16 static responses matched the local release bytes and MIME types, including the ZIP worker, decoder worker and WASM.
 - Before DNS setup the apex did not resolve. After adding the proxied placeholder, the homepage, `/robots.txt` and `/stereo-webxr-other` returned 522 both before and after the Worker release. No homepage or origin was configured. The existing subdomain was untouched.
@@ -32,7 +42,7 @@ Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used
 
 ## Quest 3 checks still needed
 
-No physical Quest tests were performed. Start with the chart before evaluating image quality.
+Retest VR entry on a physical Quest after reloading the page. Start with the chart before evaluating image quality.
 
 1. Copy [eye-chart.jpg](tests/eye-chart.jpg) to the headset. Open the live viewer in Quest Browser. Add the chart both loose and in a ZIP. Cover one eye at a time. Left sees L, right sees R. Check upright arrows, round circles and every corner on both entries.
 2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Try both controller rays. Confirm 3.0 → 3.2 → 3.0 m, clamps at 1 and 8 m, hover and fade.

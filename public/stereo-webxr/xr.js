@@ -1,7 +1,7 @@
 import { Playlist } from './album.js';
 import { capture, center, fit, intersect, screenSize, stepDistance } from './geometry.js';
 import { loadPhoto } from './decode.js';
-import { renderer, upload, viewports } from './gl.js';
+import { renderer, upload, viewports, xrBoundary } from './gl.js';
 
 export const touch = source => source.targetRayMode === 'tracked-pointer' &&
   source.profiles.some(p => /^(meta-quest-touch-plus|meta-quest-touch-pro|oculus-touch(-v[23])?)$/.test(p));
@@ -32,6 +32,7 @@ export async function run(session, gl, items, initial, onExit, report) {
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
   let limits, retries, quality, projectionSize;
   const buttons = new Buttons();
+  const afterXR = xrBoundary(gl);
   const retired = new Set();
   const events = new AbortController();
   const listen = (target, event, handler) => target.addEventListener(event, handler, { signal: events.signal });
@@ -98,7 +99,8 @@ export async function run(session, gl, items, initial, onExit, report) {
 
     let pair;
     try { pair = upload(gl, image); }
-    catch {
+    catch (error) {
+      if (error.code && error.code !== gl.OUT_OF_MEMORY) throw error;
       return retry(size, 'GPU memory limit', smaller(size));
     }
     const metrics = screenSize(w,h);
@@ -112,6 +114,7 @@ export async function run(session, gl, items, initial, onExit, report) {
           viewPixelWidth: size.width/2, viewPixelHeight: size.height,
         });
         if (layer.layout !== 'stereo-left-right') throw Error('Stereo quad layout unavailable');
+        afterXR('quad creation');
         submit(layer);
       }
       candidate = { ...pair, layer, size, metrics, w, h, decoded };
@@ -132,6 +135,7 @@ export async function run(session, gl, items, initial, onExit, report) {
     if (!image || !active(image.layer)) return;
     const { layer, size, metrics } = image;
     const subs = ['left','right'].map(eye => binding.getSubImage(layer, frame, eye));
+    afterXR('quad subimages');
     const ports = viewports(...subs, size);
     const actual = { width: 2*ports[0].width, height: ports[0].height };
     if (actual.width < size.width || actual.height < size.height) {
@@ -193,17 +197,20 @@ export async function run(session, gl, items, initial, onExit, report) {
     const hit = hits.find(p => p?.direction) ?? hits.find(Boolean);
     const now = performance.now();
     if (hit || delta) lastActive = now;
-    if (!projectionSize && pose.views.length >= 2) {
-      const ports = Array.from(pose.views, v => binding.getViewSubImage(overlay,v).viewport);
+    // Acquire each projection view only once, before any app drawing.
+    const subs = Array.from(pose.views, v => binding.getViewSubImage(overlay,v));
+    afterXR('projection subimages');
+    if (!projectionSize && subs.length >= 2) {
+      const ports = subs.map(sub => sub.viewport);
       projectionSize = [2*Math.min(...ports.map(v => v.width)), Math.min(...ports.map(v => v.height))];
     }
     if (list.pending) {
-      const image = list.pending;
+      // Keep the decoded pair for a bounded retry if allocation throws.
+      allocate(list.pending);
       list.pending = null;
-      allocate(image);
     }
     present(frame);
-    draw.controls(binding, overlay, pose.views, panelMatrix, hit,
+    draw.controls(pose.views, subs, panelMatrix, hit,
       now < until ? 1 : Math.max(.12, Math.min(1, 1 - (now-lastActive-2200)/900)), {
         dm, hover: hit?.direction, count: (list.cursor+1) + ' / ' + items.length,
         message: now < until ? message : (list.running || candidate ? 'Loading…' : ''),
@@ -236,7 +243,9 @@ export async function run(session, gl, items, initial, onExit, report) {
       render(frame);
       failures = 0;
     } catch (error) {
-      if (++failures >= 3 || !candidate) close('XR rendering failed — ' + error.message);
+      // A transient failure can occur before the first JPEG has decoded.
+      if (++failures >= 3 || gl.isContextLost() || error.code === gl.OUT_OF_MEMORY)
+        close('XR rendering failed — ' + error.message);
     }
   }
 
@@ -253,8 +262,10 @@ export async function run(session, gl, items, initial, onExit, report) {
     binding = new XRWebGLBinding(session, gl);
     if (!binding.createQuadLayer || !binding.getSubImage || !binding.getViewSubImage)
       throw Error('WebXR stereo layers unavailable');
+    afterXR('binding setup');
     draw = renderer(gl);
-    overlay = binding.createProjectionLayer({ textureType: 'texture', depthFormat: 0 });
+    overlay = binding.createProjectionLayer({ textureType: 'texture' });
+    afterXR('projection creation');
     overlay.blendTextureSourceAlpha = true;
     submit();
     listen(space,'reset', () => { anchor = null; });

@@ -24,6 +24,7 @@ out vec4 color;
 void main() {
   color = texture(image, uv);
   if (overlay) {
+    color.rgb *= color.a;
     color *= opacity;
     float d = length((uv - .5) * size - pointer);
     if (d < .005) color = d < .0035 ? vec4(1.) : vec4(.04,.08,.12,1.);
@@ -48,9 +49,27 @@ function program(gl) {
   return result;
 }
 
-function check(gl, stage) {
-  const error = gl.getError();
-  if (error) throw Error(stage + ' GL error ' + error);
+function check(gl, stage, code = gl.getError()) {
+  if (!code) return;
+  const name = ['INVALID_ENUM','INVALID_VALUE','INVALID_OPERATION','OUT_OF_MEMORY',
+    'INVALID_FRAMEBUFFER_OPERATION','CONTEXT_LOST_WEBGL'].find(key => gl[key] === code);
+  throw Object.assign(Error(stage + ' — ' + (name ?? 'GL error') + ' (' + code + ')'), { code });
+}
+
+// WebGL errors remain pending until read. Check only at the boundary with XR,
+// before issuing app commands. Never forgive an error from an app draw/upload.
+export function xrBoundary(gl) {
+  const warned = new Set();
+  return stage => {
+    const code = gl.getError();
+    if (!code) return;
+    if (code !== gl.INVALID_ENUM) check(gl, stage, code);
+    if (!warned.has(stage)) {
+      console.warn('XR returned INVALID_ENUM (1280) during ' + stage);
+      warned.add(stage);
+    }
+    check(gl, stage);
+  };
 }
 
 function bind(gl, tex, min = gl.LINEAR) {
@@ -92,7 +111,7 @@ export function upload(gl, { pixels, size, policy }) {
   }
   try { return pair(policy.mipmaps); }
   catch (error) {
-    if (!policy.mipmaps || gl.isContextLost()) throw error;
+    if (!policy.mipmaps || gl.isContextLost() || error.code === gl.INVALID_ENUM) throw error;
     return pair(false);
   }
 }
@@ -156,48 +175,80 @@ export function renderer(gl) {
     .map(key => [key, gl.getUniformLocation(shader, key)]));
   const fbo = gl.createFramebuffer();
   const ui = gl.createTexture();
-  const ctx = new OffscreenCanvas(1240, 420).getContext('2d');
+  const ctx = new OffscreenCanvas(1240, 420).getContext('2d', { willReadFrequently: true });
   let last;
+  // Detailed checks on startup and retries only. Avoid repeatedly querying
+  // the driver between every draw command in the healthy steady state.
+  const verified = new Set();
   const attach = target => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
-  function pass(sub, v, texture, overlay) {
+  function pass(sub, v, texture, overlay, eye) {
+    const label = (overlay ? 'Controls ' : 'Photo ') + eye;
+    const detailed = !verified.has(label);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     try {
       attach(sub.colorTexture);
+      if (detailed) check(gl, label + ' attachment');
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
-        throw Error('Incomplete XR framebuffer');
+        throw Error(label + ' framebuffer incomplete');
       gl.viewport(v.x, v.y, v.width, v.height);
       if (overlay) {
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(v.x, v.y, v.width, v.height);
         gl.clearColor(0,0,0,0);
         gl.clear(gl.COLOR_BUFFER_BIT);
+        if (detailed) check(gl, label + ' clear');
       }
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      check(gl, overlay ? 'Controls' : 'Photo');
+      if (detailed) check(gl, label + ' draw');
     } finally {
       attach(null);
       gl.disable(gl.SCISSOR_TEST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.bindTexture(gl.TEXTURE_2D, null);
+      if (detailed) check(gl, label + ' cleanup');
     }
+    if (!detailed) {
+      const code = gl.getError();
+      if (code) {
+        verified.delete(label);
+        check(gl, label + ' pass', code);
+      }
+    } else verified.add(label);
   }
   gl.useProgram(shader);
   gl.uniform2f(uniform.size, panel.width, panel.height);
   for (const flag of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.SCISSOR_TEST]) gl.disable(flag);
+  bind(gl, ui);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, ctx.canvas.width, ctx.canvas.height);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  try { check(gl, 'Controls texture setup'); }
+  catch (error) {
+    destroy();
+    throw error;
+  }
+  function destroy() {
+    gl.useProgram(null);
+    gl.deleteProgram(shader);
+    gl.deleteFramebuffer(fbo);
+    gl.deleteTexture(ui);
+  }
   return {
     photo(subs, ports, textures) {
       gl.uniform1i(uniform.overlay, 0);
-      subs.forEach((s,i) => pass(s,ports[i],textures[i],false));
+      subs.forEach((s,i) => pass(s,ports[i],textures[i],false,i ? 'right' : 'left'));
     },
-    controls(binding, layer, views, model, hit, opacity, info) {
+    controls(views, subs, model, hit, opacity, info) {
       const key = JSON.stringify(info);
       if (key !== last) {
         paint(ctx, info);
-        bind(gl, ui);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ctx.canvas);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        // Use the same typed-array path as the photos. Avoid a browser
+        // canvas-to-texture conversion while XR owns the swapchain.
+        const { width, height } = ctx.canvas;
+        const pixels = ctx.getImageData(0, 0, width, height).data;
+        gl.bindTexture(gl.TEXTURE_2D, ui);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
+          new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
         check(gl, 'Panel upload');
         last = key;
       }
@@ -205,18 +256,14 @@ export function renderer(gl) {
       gl.uniform1f(uniform.opacity, opacity);
       gl.uniform2f(uniform.pointer, hit?.x ?? 2, -(hit?.y ?? 2));
       gl.uniformMatrix4fv(uniform.model, false, model);
-      for (const view of views) {
+      for (let i = 0; i < views.length; i++) {
+        const view = views[i];
         gl.uniformMatrix4fv(uniform.projection, false, view.projectionMatrix);
         gl.uniformMatrix4fv(uniform.view, false, view.transform.inverse.matrix);
-        const sub = binding.getViewSubImage(layer, view);
-        pass(sub, sub.viewport, ui, true);
+        const sub = subs[i];
+        pass(sub, sub.viewport, ui, true, view.eye ?? i);
       }
     },
-    destroy() {
-      gl.useProgram(null);
-      gl.deleteProgram(shader);
-      gl.deleteFramebuffer(fbo);
-      gl.deleteTexture(ui);
-    },
+    destroy,
   };
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { capture, center, decodeSize, fit, intersect, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
 import { decode } from '../public/stereo-webxr/decode.js';
-import { upload, viewports } from '../public/stereo-webxr/gl.js';
+import { upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
 import { photo } from './fixtures.js';
 
@@ -140,4 +140,16 @@ test('actual GL upload calls per eye and bilinear retry on mipmap failure', () =
       assert.deepEqual(levels,h>4000?[1,1]:[3,3]);
     }
   }
+});
+
+test('only an isolated XR INVALID_ENUM is recoverable at the runtime boundary', t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const queue = [1280,0,1280,0,1282,1280,1285];
+  const boundary = xrBoundary({INVALID_ENUM:1280, INVALID_OPERATION:1282, OUT_OF_MEMORY:1285,
+    getError: () => queue.shift()});
+  boundary('projection');
+  boundary('projection');
+  assert.equal(warn.mock.callCount(),1);
+  assert.throws(()=>boundary('projection'),/INVALID_OPERATION/);
+  assert.throws(()=>boundary('projection'),/OUT_OF_MEMORY/);
 });

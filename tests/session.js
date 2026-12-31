@@ -8,8 +8,25 @@ export async function exerciseSession() {
   const gl = document.createElement('canvas').getContext('webgl2');
   let uploads = 0, copies = 0, creates = 0, releases = 0, errors = [], exit;
   const check = (ok, text) => { if (!ok) throw Error(text+' '+JSON.stringify({errors,exit,creates,releases,uploads})); };
+  let panelUploads = 0, viewReads = 0, faults = 0;
   const upload = gl.texSubImage2D.bind(gl);
-  gl.texSubImage2D = (...args) => { uploads++; upload(...args); };
+  gl.texSubImage2D = (...args) => {
+    if (args[4] === 1240) {
+      check(args[8] instanceof Uint8Array, 'Expected raw panel pixels');
+      if (++panelUploads === 1) {
+        gl.enable(0xffff); // Fail the very first panel upload with 1280.
+        return;
+      }
+    } else uploads++;
+    upload(...args);
+  };
+  const draw = gl.drawArrays.bind(gl);
+  gl.drawArrays = (...args) => {
+    if (faults > 0) {
+      faults--;
+      gl.enable(0xffff); // INVALID_ENUM from an application operation
+    } else draw(...args);
+  };
   const target = (width,height) => {
     const colorTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D,colorTexture);
@@ -28,15 +45,24 @@ export async function exerciseSession() {
   };
   let shrink = false;
   window.XRWebGLBinding = class {
-    createProjectionLayer() { return target(512,256); }
+    createProjectionLayer(options) {
+      check(options.textureType==='texture' && options.depthFormat===undefined,'Projection defaults');
+      gl.enable(0xffff); // A pending error before the first application upload.
+      return target(512,256);
+    }
     createQuadLayer(init) {
       creates++;
       return Object.assign(target(init.viewPixelWidth*(shrink?1:2),init.viewPixelHeight/(shrink?2:1)),init);
     }
-    getViewSubImage(layer,view) { return layer.sub(view.right); }
+    getViewSubImage(layer,view) {
+      viewReads++;
+      if (view.right && viewReads<=4) gl.enable(0xffff);
+      return layer.sub(view.right);
+    }
     getSubImage(layer,frame,eye) {
       check(session.renderState.layers.includes(layer),'Used inactive layer');
       copies++;
+      if (copies===1) gl.enable(0xffff);
       return layer.sub(eye==='right');
     }
   };
@@ -49,7 +75,7 @@ export async function exerciseSession() {
     async end() { this.dispatchEvent(new Event('end')); },
   });
   const identity = new XRRigidTransform();
-  const views = [true,false].map(right=>({right, projectionMatrix:identity.matrix,transform:{inverse:identity}}));
+  const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:identity.matrix,transform:{inverse:identity}}));
   let head = null;
   const frame = {
     getViewerPose:()=>head && {views, transform:head},
@@ -57,7 +83,9 @@ export async function exerciseSession() {
   };
   const tick = () => {
     if (session.pending) { session.renderState=session.pending; session.pending=null; }
+    const before = viewReads;
     session.cb(0,frame);
+    check(viewReads-before===(head?2:0),'Projection acquired more than once');
   };
   async function until(predicate) {
     for(let i=0;i<200 && !predicate();i++) {
@@ -78,7 +106,27 @@ export async function exerciseSession() {
   tick();
   check(!creates,'Allocated before pose');
   head = identity;
+  tick();
+  check(!exit && panelUploads===1,'Premature exit on transient panel upload error');
+  faults=1;
+  tick();
+  check(!exit && faults===0 && panelUploads===2,'Missing upload retry or premature exit on first draw');
+  tick();
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
+    session.renderState.layers.at(-1).colorTexture, 0);
+  for (const offset of [0,256]) {
+    const rgba = new Uint8Array(4);
+    // Identity view/projection maps the panel center to (128,92).
+    gl.readPixels(offset+128,92,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]>200,'Missing panel pixels');
+    gl.readPixels(offset+12,12,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]===0,'Overlay hides the photograph');
+  }
+  gl.deleteFramebuffer(fbo);
   await until(()=>copies>0);
+  check(panelUploads>=1 && gl.getError()===gl.NO_ERROR,'Panel upload and XR boundary recovery');
   const first = session.renderState.layers[0];
   check(first.transform.position.z===-3,'Initial transform');
   head = new XRRigidTransform({x:1});
@@ -119,6 +167,12 @@ export async function exerciseSession() {
   check(session.renderState.layers[0].viewPixelWidth===64,'Reentry');
   gl.canvas.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
   check(exit.reason.includes('context lost') && releases===5,'Context loss cleanup');
+  exit=null;
+  await start(4);
+  faults=3;
+  tick(); tick(); tick();
+  check(exit?.reason.includes('Controls left draw — INVALID_ENUM (1280)'),'Persistent GL errors must remain visible');
+  stale.resolve(blob);
   await album.dispose();
   return {uploads,copies,creates,releases};
 }
