@@ -1,5 +1,13 @@
 # Stereo release verification
 
+## Stereo viewport fix
+
+The Quest user reported an ambiguous viewport after the panel fix. The exact headset rectangles were unavailable. The viewer now snapshots each subimage and uses the packed color attachment size to resolve duplicate or empty viewports on a shared stereo-left-right quad. It still uses valid adjacent eye rectangles directly. Unresolved layouts report texture, viewport and request dimensions.
+
+All 20 Node tests passed. Local and production Chrome tests cleared the destination between five WebGL chart comparisons. Adjacent eye rectangles, duplicate full-width rectangles, duplicate eye-width rectangles with and without attachment metadata, and empty rectangles with valid attachment sizes all matched the decoded reference in both eyes. The simulated session also exercised a smaller shared texture and a retry. A physical headset retest is pending.
+
+The default local DNS resolver now works. The launch URL redirected to a 200 response and all 16 live assets matched the local release.
+
 ## Quest panel upload fix
 
 The first release failed on a user's Quest 3 with “Panel upload GL error 1280”. The old check ran after both runtime calls and a canvas texture upload, so it cannot identify which call produced the error. This revision checks runtime errors separately, uses the projection layer's default depth format, reads each view once per frame and uploads the panel as RGBA bytes. The shader premultiplies its alpha. Transient draw failures have a three-frame limit.

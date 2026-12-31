@@ -63,7 +63,10 @@ export async function exerciseSession() {
       check(session.renderState.layers.includes(layer),'Used inactive layer');
       copies++;
       if (copies===1) gl.enable(0xffff);
-      return layer.sub(eye==='right');
+      // Both eye calls report the left rectangle. Only the attachment
+      // advertises the packed size, including when the runtime shrinks it.
+      const sub = layer.sub(false);
+      return {...sub,colorTextureWidth:2*sub.viewport.width,colorTextureHeight:sub.viewport.height};
     }
   };
   const space = new EventTarget();

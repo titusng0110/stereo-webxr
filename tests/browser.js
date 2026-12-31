@@ -105,7 +105,17 @@ try {
     const subs = [0,1024].map(x=>({colorTexture,viewport:{x,y:0,width:1024,height:1024}}));
     const read = new Uint8Array(image.pixels.byteLength);
     const expected = new Uint8Array(image.pixels);
-    for(const targets of [subs,subs.map(()=>({colorTexture,viewport:{x:0,y:0,width:2048,height:1024}}))]) {
+    const repeated = width => subs.map(()=>({colorTexture, colorTextureWidth:2048, colorTextureHeight:1024,
+      viewport:{x:0,y:0,width,height:width?1024:0}}));
+    for(const targets of [subs,repeated(2048),repeated(1024),repeated(0),[subs[0],subs[0]]]) {
+      // Clear the destination between fixtures so a missing eye can't pass
+      // by retaining a previous fixture's correctly rendered pixels.
+      const clear = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,clear);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,colorTexture,0);
+      gl.clearColor(0,0,0,0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.deleteFramebuffer(clear);
       draw.photo(targets,viewports(...targets,image.size),pair.textures);
       const fbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);

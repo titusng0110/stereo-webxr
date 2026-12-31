@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { capture, center, decodeSize, fit, intersect, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
 import { decode } from '../public/stereo-webxr/decode.js';
-import { upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
+import { quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
 import { photo } from './fixtures.js';
 
@@ -74,8 +74,35 @@ test('shared packed, adjacent, separate and ambiguous viewports', () => {
   assert.deepEqual(viewports(sub(0,100),sub(0,100),size(100,25)),[sub(0).viewport,sub(50).viewport]);
   assert.equal(viewports(sub(0),sub(50))[1].x,50);
   assert.equal(viewports(sub(0),sub(0,50,2))[1].x,0);
-  assert.throws(()=>viewports(sub(0),sub(0),size(100,25)));
+  assert.equal(viewports(sub(0),sub(0),size(100,25))[1].x,50);
+  assert.equal(viewports(sub(50),sub(50),size(100,25))[0].x,0);
+  assert.throws(()=>viewports(sub(0,31),sub(0,31),size(100,25)),/shared.*L 0,0,31,25.*R 0,0,31,25.*100×25/);
   assert.throws(()=>viewports(sub(0),sub(40)));
+});
+
+test('packed attachment dimensions resolve repeated, empty and reduced XR viewports', () => {
+  const sub = (width,height) => ({colorTexture:1, colorTextureWidth:80, colorTextureHeight:20,
+    viewport:{x:0,y:0,width,height}});
+  const expected = [{x:0,y:0,width:40,height:20},{x:40,y:0,width:40,height:20}];
+  for (const target of [sub(0,0),sub(40,20),sub(80,20)]) {
+    assert.deepEqual(viewports(target,target,size(100,25)),expected);
+  }
+  const missing = { colorTexture:1, viewport:sub(0,0).viewport };
+  assert.deepEqual(viewports(missing,missing,size(100,25),{textureWidth:80,textureHeight:20}),expected);
+  assert.throws(()=>viewports(sub(40,20),{...sub(40,20),colorTextureWidth:90},size(100,25)));
+  assert.throws(()=>viewports(missing,missing,size(100,25),{textureWidth:81,textureHeight:20}));
+});
+
+test('mutable runtime viewports are copied before requesting the other eye', () => {
+  const viewport = {x:0,y:0,width:40,height:20};
+  const binding = {getSubImage(layer,frame,eye) {
+    viewport.x = eye === 'left' ? 0 : 40;
+    return {viewport,colorTexture:1,textureWidth:80,textureHeight:20};
+  }};
+  const subs = ['left','right'].map(eye=>quadSubImage(binding,{},null,eye));
+  assert.equal(subs[0].viewport.x,0);
+  assert.equal(subs[1].viewport.x,40);
+  assert.equal(subs[0].colorTextureWidth,80);
 });
 
 test('real decoder rejects odd, truncated, non-JPEG and rotated data', async () => {

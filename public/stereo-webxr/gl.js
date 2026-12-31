@@ -116,18 +116,58 @@ export function upload(gl, { pixels, size, policy }) {
   }
 }
 
-export function viewports(left, right, requested) {
+// Called only for a verified stereo-left-right, non-array quad. Some runtimes
+// reuse the viewport object between calls, so snapshot the first eye immediately.
+export function quadSubImage(binding, layer, frame, eye) {
+  const sub = binding.getSubImage(layer, frame, eye);
+  const { x, y, width, height } = sub.viewport;
+  return {
+    colorTexture: sub.colorTexture,
+    colorTextureWidth: sub.colorTextureWidth || sub.textureWidth,
+    colorTextureHeight: sub.colorTextureHeight || sub.textureHeight,
+    viewport: { x, y, width, height },
+  };
+}
+
+export function viewports(left, right, requested, layer) {
   const a = left.viewport, b = right.viewport;
-  const ambiguous = () => { throw Error('Ambiguous stereo viewports'); };
-  if (!a.width || !a.height || a.width !== b.width || a.height !== b.height || a.y !== b.y) ambiguous();
   const shared = left.colorTexture === right.colorTexture;
-  if (shared && a.x === b.x) {
-    if (a.x || a.y || a.width % 2 || a.width !== (left.colorTextureWidth ?? requested.width)
-        || a.height !== (left.colorTextureHeight ?? requested.height)) ambiguous();
-    return [0, 1].map(i => ({ x: i*a.width/2, y: 0, width: a.width/2, height: a.height }));
+  const width = left.colorTextureWidth || right.colorTextureWidth || layer?.textureWidth;
+  const height = left.colorTextureHeight || right.colorTextureHeight || layer?.textureHeight;
+  const equal = a.width > 0 && a.height > 0 && a.width === b.width && a.height === b.height;
+  const adjacent = equal && a.y === b.y && a.x + a.width === b.x;
+  const split = (w,h) => [
+    { x: 0, y: 0, width: w/2, height: h },
+    { x: w/2, y: 0, width: w/2, height: h },
+  ];
+
+  if (left.colorTexture && right.colorTexture) {
+    if (!shared && equal) return [a,b];
+    // Prefer explicit, non-overlapping eye rectangles, including subregions.
+    if (adjacent && (!width || b.x+b.width <= width) && (!height || b.y+b.height <= height))
+      return [a,b];
+
+    // The *attachment* dimensions describe both eyes, even when getSubImage
+    // returns the same eye-sized viewport twice or reports empty rectangles.
+    if (shared && width > 0 && width % 2 === 0 && height > 0 &&
+        (!right.colorTextureWidth || right.colorTextureWidth === width) &&
+        (!right.colorTextureHeight || right.colorTextureHeight === height))
+      return split(width, height);
+
+    // Older bindings may omit attachment dimensions. Accept only an exact
+    // match for the requested packed rectangle or its two canonical halves.
+    if (shared && requested && (!width || width === requested.width) &&
+        (!height || height === requested.height) && [a,b].every(v =>
+          v.y === 0 && v.height === requested.height &&
+          ((v.x === 0 && v.width === requested.width) ||
+           (v.width === requested.width/2 && (v.x === 0 || v.x === v.width)))))
+      return split(requested.width, requested.height);
   }
-  if (shared && a.x + a.width !== b.x) ambiguous();
-  return [a,b];
+  const rect = v => [v.x,v.y,v.width,v.height].join(',');
+  throw Error('Stereo viewport mismatch · ' + (shared ? 'shared' : 'separate') +
+    ' · texture ' + (width || '?') + '×' + (height || '?') +
+    ' · L ' + rect(a) + ' · R ' + rect(b) +
+    ' · requested ' + requested?.width + '×' + requested?.height);
 }
 
 function paint(ctx, { dm, hover, count, message }) {

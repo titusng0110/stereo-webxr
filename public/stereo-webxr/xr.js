@@ -1,7 +1,7 @@
 import { Playlist } from './album.js';
 import { capture, center, fit, intersect, screenSize, stepDistance } from './geometry.js';
 import { loadPhoto } from './decode.js';
-import { renderer, upload, viewports, xrBoundary } from './gl.js';
+import { quadSubImage, renderer, upload, viewports, xrBoundary } from './gl.js';
 
 export const touch = source => source.targetRayMode === 'tracked-pointer' &&
   source.profiles.some(p => /^(meta-quest-touch-plus|meta-quest-touch-pro|oculus-touch(-v[23])?)$/.test(p));
@@ -134,9 +134,9 @@ export async function run(session, gl, items, initial, onExit, report) {
     const image = candidate && active(candidate.layer) ? candidate : current;
     if (!image || !active(image.layer)) return;
     const { layer, size, metrics } = image;
-    const subs = ['left','right'].map(eye => binding.getSubImage(layer, frame, eye));
+    const subs = ['left','right'].map(eye => quadSubImage(binding, layer, frame, eye));
     afterXR('quad subimages');
-    const ports = viewports(...subs, size);
+    const ports = viewports(...subs, size, layer);
     const actual = { width: 2*ports[0].width, height: ports[0].height };
     if (actual.width < size.width || actual.height < size.height) {
       if (!candidate) throw Error('XR viewport changed');
