@@ -1,31 +1,22 @@
 import { createScratch } from './decode.js';
 
-let scan, recycled;
-self.onmessage = async ({ data: { blob, input, module, limits, recycle } }) => {
-  if (recycle) {
-    recycled = recycle;
-    return;
-  }
+let scan, recycled, limits;
+self.onmessage = ({ data: { input, module, plan, recycle } }) => {
+  if (recycle) { recycled = recycle; return; }
   try {
-    const bytes = input ?? new Uint8Array(await blob.arrayBuffer());
-    scan ??= createScratch(module);
-    let result;
-    try {
-      result = scan(bytes, limits, recycled);
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
-      scan = createScratch(module);
-      result = scan(bytes, limits, recycled, true);
+    if (plan) {
+      scan = createScratch(module,plan);
+      limits = plan.limits;
+      recycled = new ArrayBuffer(plan.outputBytes);
+      self.postMessage({ready:true,outputBytes:recycled.byteLength});
+      return;
     }
+    const result = scan(input,limits,recycled);
     recycled = null;
-    const transfer = [result.pixels];
-    if (input) {
-      result.input = input.buffer;
-      transfer.push(input.buffer);
-    }
-    self.postMessage(result, transfer);
+    result.input = input.buffer;
+    self.postMessage(result,[result.pixels,input.buffer]);
   } catch (error) {
-    scan = recycled = null;
-    self.postMessage({ error: error.message });
+    // Keep both allocations on a bad JPEG. The next scan rewinds the arena.
+    self.postMessage({error:error.message,input:input?.buffer},input ? [input.buffer] : []);
   }
 };

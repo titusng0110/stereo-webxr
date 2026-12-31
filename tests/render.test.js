@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, panelPose, minificationPolicy, screenSize, stepDistance, workspaceSize } from '../public/stereo-webxr/geometry.js';
-import { createScratch, decode } from '../public/stereo-webxr/decode.js';
+import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, panelButtons, panelPose, minificationPolicy, screenSize, stepDistance } from '../public/stereo-webxr/geometry.js';
+import { createScratch, decode, inspectJPEG, sessionPlan } from '../public/stereo-webxr/decode.js';
 import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
 import { photo } from './fixtures.js';
@@ -19,11 +19,41 @@ test('physical screen contains arbitrary full-eye aspect ratios', () => {
   assert.deepEqual(screenSize(1600,1600),size(1.25,2.5));
 });
 
-test('workspace grows to fit and never combines dimensions beyond 48 MP', () => {
-  const initial = size(6000,3000);
-  assert.equal(workspaceSize(initial,size(4000,2500)),initial);
-  assert.deepEqual(workspaceSize(initial,size(8000,2700)),size(8000,3000));
-  assert.deepEqual(workspaceSize(size(12000,4000),size(4000,9000)),size(4000,9000));
+test('GPU combines maximum axes while CPU uses the largest fitted count, per session', () => {
+  const photo = (w,h,bytes)=>({header:{decoded:decodeSize(w,h),w,h,coeffBytes:0,policy:minificationPolicy(w,h)},bytes});
+  const items=[photo(8000,2000,3900000),photo(4000,4000,5000000),photo(5000,3500,4200000)];
+  const full=sessionPlan(items,native);
+  assert.deepEqual(full.capacity,size(8000,4000));
+  assert.equal(full.outputBytes,5000*3500*4);
+  assert.equal(full.inputBytes,5000000);
+  const low=sessionPlan(items,native,true);
+  assert.deepEqual(low.capacity,size(4096,2048));
+  assert.equal(low.outputBytes,4096*2048*4);
+  assert.ok(low.outputBytes < full.outputBytes);
+  assert.deepEqual(sessionPlan(items,native),full);
+  const tiny=sessionPlan([photo(64,32,2387)],native,true);
+  assert.deepEqual(tiny.capacity,size(64,32));
+  assert.equal(tiny.outputBytes,8192);
+  const wide=sessionPlan([photo(8000,1500,600000)],native,true);
+  assert.deepEqual(wide.capacity,size(4096,1500));
+  assert.equal(wide.outputBytes,4096*1500*4);
+  assert.deepEqual(fit(size(8000,1500),...wide.limits),size(4096,768));
+  assert.deepEqual(sessionPlan([photo(2000,3000,900000)],native,true).capacity,size(2000,2048));
+});
+
+test('bad entropy data cannot tear down the fixed WASM workspace',async()=>{
+  const file=await photo('a.jpg',800,450,true);
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  const plan=sessionPlan([{bytes:bytes.byteLength,header:inspectJPEG(bytes.buffer)}],native);
+  const scan=createScratch(module,plan);
+  const buffer=new ArrayBuffer(plan.outputBytes);
+  const initial=scan(bytes,native,buffer);
+  for(let i=0;i<10;i++) {
+    assert.throws(()=>scan(bytes.subarray(0,bytes.length-50),native,buffer));
+    const result=scan(bytes,native,buffer);
+    assert.equal(result.pixels,buffer);
+    assert.equal(result.wasmBytes,initial.wasmBytes);
+  }
 });
 
 test('one WASM arena and one output backing store survive alternating dimensions', async () => {
@@ -60,9 +90,9 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   head.matrix[12] = 1;
   assert.deepEqual(center(anchor,3),{x:0,y:1.6,z:-3});
   const controls = panelPose(anchor);
-  near(controls.position.x,.9*Math.sin(50*Math.PI/180));
+  near(controls.position.x,.9*Math.sin(65*Math.PI/180));
   near(controls.position.y,1.6);
-  near(controls.position.z,-.9*Math.cos(50*Math.PI/180));
+  near(controls.position.z,-.9*Math.cos(65*Math.PI/180));
   assert.equal(intersect(controls,pose()),null);
   assert.equal(lookingAtPanel(controls,pose()),false);
   assert.equal(intersect(controls,pose(0,.82)),null);
@@ -81,24 +111,48 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   assert.equal(stepDistance(80,1),80);
 });
 
-test('panel faces the anchor 50 degrees to its right, including after a yaw reset', () => {
+test('panel faces the anchor 65 degrees to its right, including after a yaw reset', () => {
   for (const start of [0, 90, -120, 170]) {
     function ray(angle, dx=0, dy=0) {
       const r = angle*Math.PI/180, c=Math.cos(r), s=Math.sin(r);
       return {matrix:[c,0,s,0,0,1,0,0,-s,0,c,0,1+c*dx,1.6+dy,-2+s*dx,1]};
     }
     const controls=panelPose(capture(ray(start)));
-    const right=start+50;
+    const right=start+65;
     assert.ok(lookingAtPanel(controls,ray(right)));
     assert.ok(!lookingAtPanel(controls,ray(start)));
     near(2*Math.atan2(controls.orientation.y,controls.orientation.w)*180/Math.PI,-right);
-    assert.equal(intersect(controls,ray(right,-.085)).action,-1);
-    assert.equal(intersect(controls,ray(right,.085)).action,1);
-    assert.equal(intersect(controls,ray(right)).action,0);
-    assert.equal(intersect(controls,ray(right,0,-.05)).action,0);
-    assert.equal(intersect(controls,ray(right,0,-.09)).action,'exit');
-    assert.equal(intersect(controls,ray(right,.08,-.09)).action,0);
-    assert.equal(intersect(controls,ray(right+180)),null);
+    const targets = panelButtons(40);
+    for (const button of targets) {
+      assert.equal(intersect(controls,ray(right,button.x,button.y),targets,38).button,button);
+    }
+    assert.equal(intersect(controls,ray(right,0,-.05),targets,38).button,null);
+    assert.equal(intersect(controls,ray(right+180),targets,38),null);
+    assert.equal(intersect(controls,ray(right,.113,.2),targets,80).button,null);
+    assert.equal(intersect(controls,ray(right,-.113,.2),targets,10).button,null);
+    assert.equal(intersect(controls,ray(right,.115,.087),panelButtons(1),38).button,null);
+    assert.equal(intersect(controls,ray(right,.3285,-.091),panelButtons(15),38).button,null);
+  }
+});
+
+test('twenty square shortcuts in two rows partition every album without gaps', () => {
+  for (const total of [0,1,15,20,21,31,40,100,1000,10000]) {
+    const grid = panelButtons(total).filter(b=>b.action==='jump');
+    assert.equal(grid.length,20);
+    assert.equal(new Set(grid.map(b=>b.y)).size,2);
+    assert.equal(new Set(grid.map(b=>b.x)).size,10);
+    assert.equal(grid.filter(b=>b.disabled).length,Math.max(0,20-total));
+    for (const [i,b] of grid.entries()) {
+      assert.equal(b.width,b.height);
+      if (b.disabled) assert.equal(b.label,'');
+      else {
+        assert.equal(b.label,String(b.index+1));
+        assert.equal(b.index,total<=20?i:Math.floor(i*total/20));
+      }
+    }
+    for (let i=0;i<total;i++) {
+      assert.equal(grid.filter(b=>b.index<=i && i<b.end).length,1);
+    }
   }
 });
 

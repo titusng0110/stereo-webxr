@@ -159,6 +159,18 @@ try {
     });
   });
   await writeFile('test-results/eye-chart.jpg',Buffer.from(chart,'base64'));
+  const panels = await page.evaluate(async () => {
+    const {panelButtons} = await import('./geometry.js');
+    const {paintPanel} = await import('./gl.js');
+    const canvas = document.createElement('canvas');
+    canvas.width=1200;canvas.height=960;
+    return [15,40,1000].map(total=>{
+      paintPanel(canvas.getContext('2d'),{dm:38,cursor:Math.min(16,total-1),targets:panelButtons(total),total});
+      return canvas.toDataURL().split(',')[1];
+    });
+  });
+  for (const [i,n] of [15,40,1000].entries())
+    await writeFile('test-results/panel-'+n+'.png',Buffer.from(panels[i],'base64'));
   console.log("Simulated XR lifecycle", await page.evaluate(exerciseSession));
   if (process.env.QUEST_ALBUM) {
     await page.evaluate(()=>{

@@ -70,9 +70,9 @@ enter.onclick = async () => {
   update();
   try {
     const session = await navigator.xr.requestSession('immersive-vr', {
-      requiredFeatures: ['layers'], optionalFeatures: ['local-floor'],
+      requiredFeatures: ['layers'], optionalFeatures: ['local-floor', 'hand-tracking'],
     });
-    support.textContent = 'In VR · Look 50° right for controls and Exit VR.';
+    support.textContent = 'In VR · Look 65° right. Point and pinch or use the trigger.';
     await run(session, gl, album.items, cursor, (index, reason) => {
       cursor = index;
       busy = false;

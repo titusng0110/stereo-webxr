@@ -45,15 +45,41 @@ export function center({ position, fx, fz }, distance, drop = 0) {
   return { x: position.x + distance * fx, y: position.y - drop, z: position.z + distance * fz };
 }
 
-export const panel = {
-  width: .62, height: .26, offset: .085, side: .075,
-  exitY: -.09, exitWidth: .14, exitHeight: .06,
-};
+export const panel = { width: .80, height: .64, distanceY: .20 };
+
+// Geometry in panel-local metres. The same rectangles drive paint and picks.
+export function panelButtons(total) {
+  const buttons = [];
+  function add(action, label, x, y, width, height, disabled = false) {
+    const button = { action, label, x, y, width, height, disabled };
+    buttons.push(button);
+    return button;
+  }
+  add('nearer', '−', -.113, panel.distanceY, .072, .072);
+  add('farther', '+', .113, panel.distanceY, .072, .072);
+  add('previous', '‹  Previous', -.115, .087, .21, .065, total < 2);
+  add('next', 'Next  ›', .115, .087, .21, .065, total < 2);
+  const start = i => Math.floor(i * Math.max(20, total) / 20);
+  for (let i = 0; i < 20; i++) {
+    const index = start(i);
+    const button = add('jump', index < total ? String(index + 1) : '',
+      (i % 10 - 4.5) * .073, i < 10 ? -.018 : -.091, .062, .062, index >= total);
+    button.index = index;
+    button.end = Math.min(start(i+1), total);
+  }
+  add('exit', 'Exit VR', 0, -.205, .16, .06);
+  return buttons;
+}
+
+export function disabled(button, dm) {
+  return button.disabled || (button.action === 'nearer' && dm === 10) ||
+    (button.action === 'farther' && dm === 80);
+}
 
 // Rotate about the captured eye position. The panel faces the viewer and
 // stays fixed in the room until recentering, independently of the photo.
 export function panelPose(anchor) {
-  const yaw = Math.atan2(-anchor.fx, -anchor.fz) - 50 * Math.PI / 180;
+  const yaw = Math.atan2(-anchor.fx, -anchor.fz) - 65 * Math.PI / 180;
   const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
   return {
     position: center({ position: anchor.position, fx, fz }, .9),
@@ -67,23 +93,13 @@ export function lookingAtPanel({ position: p }, { matrix: m }) {
   return -(x*m[8] + y*m[9] + z*m[10]) > .96 * Math.hypot(x,y,z);
 }
 
-// Grow the current allocation only when the active image no longer fits.
-// Don't combine opposite aspect ratios into a workspace over the pixel cap.
-export function workspaceSize(previous, size, budget = cap) {
-  if (!previous) return size;
-  if (previous.width >= size.width && previous.height >= size.height) return previous;
-  const width = Math.max(previous.width, size.width);
-  const height = Math.max(previous.height, size.height);
-  return width * height <= budget ? { width, height } : size;
-}
-
 // Stay just in front of the photo with a constant apparent size at 1–8 m.
 export function loadingIndicator(anchor, distance) {
   const depth = distance * .98;
   return { position: center(anchor, depth, -.04 * depth), size: .072 * depth };
 }
 
-export function intersect({ position: p, fx, fz }, { matrix: m }) {
+export function intersect({ position: p, fx, fz }, { matrix: m }, buttons, dm) {
   const forward = -fx*m[8] - fz*m[10];
   if (forward < 1e-5) return null;
   const t = ((p.x-m[12])*fx + (p.z-m[14])*fz) / forward;
@@ -91,7 +107,9 @@ export function intersect({ position: p, fx, fz }, { matrix: m }) {
   const x = -(m[12]-p.x-t*m[8])*fz + (m[14]-p.z-t*m[10])*fx;
   const y = m[13]-p.y-t*m[9];
   if (Math.abs(x) > panel.width/2 || Math.abs(y) > panel.height/2) return null;
-  const hit = Math.abs(Math.abs(x)-panel.offset) <= panel.side/2 && Math.abs(y) <= panel.side/2;
-  const exit = Math.abs(x) <= panel.exitWidth/2 && Math.abs(y-panel.exitY) <= panel.exitHeight/2;
-  return { x, y, action: exit ? 'exit' : hit ? Math.sign(x) : 0 };
+  for (const button of buttons) {
+    if (Math.abs(x-button.x) <= button.width/2 && Math.abs(y-button.y) <= button.height/2)
+      return { x, y, button: disabled(button,dm) ? null : button };
+  }
+  return { x, y, button: null };
 }

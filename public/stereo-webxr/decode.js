@@ -17,32 +17,109 @@ export function inspectJPEG(buffer, offset = 0, lengthBytes = buffer.byteLength)
   const data = new DataView(buffer, offset, lengthBytes);
   const invalid = () => { throw Error('Invalid JPEG header'); };
   if (lengthBytes < 4 || data.getUint16(0) !== 0xffd8) invalid();
-  let w, h;
+  let w, h, components, progressive, coeffBytes = 0;
   for (let p = 2; p + 3 < lengthBytes;) {
     if (data.getUint8(p++) !== 255) invalid();
     while (data.getUint8(p) === 255) p++;
     const marker = data.getUint8(p++);
     const length = data.getUint16(p);
-    if (length < 2 || p + length > lengthBytes) invalid();
+    if (length < 2) invalid();
+    if (p + length > lengthBytes) throw Error('Incomplete JPEG header');
     if (marker === 0xe1 && length >= 8 && data.getUint32(p+2) === 0x45786966 && !data.getUint16(p+6))
       upright(new DataView(buffer, offset+p+8, length-8));
     if ([0xc0, 0xc1, 0xc2, 0xc9, 0xca].includes(marker)) {
       if (length < 8 || w) invalid();
       h = data.getUint16(p+3);
       w = data.getUint16(p+5);
+      components = data.getUint8(p+7);
+      if (!components || components>4 || length !== 8+components*3) invalid();
+      progressive = marker === 0xc2 || marker === 0xca;
+      let mx=1,my=1,blocks=0;
+      for(let i=0;i<components;i++) {
+        const sample = data.getUint8(p+9+i*3);
+        const x=sample>>4, y=sample&15;
+        if(!x || !y || x>4 || y>4) invalid();
+        mx=Math.max(mx,x);
+        my=Math.max(my,y);
+        blocks+=x*y;
+      }
+      coeffBytes=Math.ceil(w/(8*mx))*Math.ceil(h/(8*my))*blocks*128;
     }
     if (marker === 0xda) {
       if (w === undefined) invalid();
-      return { w, h, decoded: decodeSize(w,h), policy: minificationPolicy(w,h) };
+      const multi = progressive || data.getUint8(p+2) < components;
+      return { w, h, decoded: decodeSize(w,h), policy: minificationPolicy(w,h),
+        coeffBytes:multi ? coeffBytes : 0 };
     }
     p += length;
   }
-  invalid();
+  throw Error('Incomplete JPEG header');
+}
+
+// Cache dimensions only. Re-evaluate all limits on every session, including
+// when the same album is reopened after changing the memory checkbox.
+export async function inspectAlbum(items, signal, progress = () => {}) {
+  for (let i=0;i<items.length;i++) {
+    const item = items[i];
+    signal.throwIfAborted();
+    if (item.header) continue;
+    progress(i+1,items.length);
+    try {
+      for (let length=Math.min(4096,item.bytes);;length=Math.min(length*2,item.bytes)) {
+        const prefix = await item.prefix(length,signal);
+        signal.throwIfAborted();
+        try { item.header = inspectJPEG(prefix); break; }
+        catch (error) {
+          if (length>=item.bytes || error.message!=='Incomplete JPEG header') throw error;
+        }
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      item.header = { error:error.message };
+    }
+  }
+}
+
+// Size the IJG arena per image, including its own compressed input, rows,
+// MCU coefficient blocks for multi-scan files, and widened Lanczos taps.
+// Scratch that is not proportional to pixels includes aligned IJG pools.
+function arenaBytes({w,h,coeffBytes}, {width,height}, input) {
+  let bytes = input + 256*1024 + w*160 + Math.min(32,height)*width*4;
+  if (coeffBytes) bytes += coeffBytes + Math.ceil(h/8)*128;
+  if (width!==w || height!==h) {
+    const rows = Math.min(h,Math.ceil(6*h/height));
+    bytes += rows*width*12 + 24*(w/2+h) + 40*(width/2+height);
+  }
+  return Math.ceil(bytes);
+}
+
+export function sessionPlan(items, hardware, lowMemory = false) {
+  // First calculate the album envelope at normal resolution. The checkbox
+  // clamps its axes independently, never the aspect ratio of a photo.
+  const limits = lowMemory ? [Math.min(hardware[0],4096),Math.min(hardware[1],2048)] : hardware;
+  let width=0,height=0,pixels=0,inputBytes=0,wasmBytes=0,mips=false;
+  for (const {header,bytes} of items) {
+    if (!header || header.error) continue;
+    const normal = fit(header.decoded,...hardware);
+    const size = fit(header.decoded,...limits);
+    const required = arenaBytes(header,size,bytes);
+    if (required > 510*1024*1024) continue;
+    width = Math.max(width,normal.width);
+    height = Math.max(height,normal.height);
+    pixels = Math.max(pixels,normal.width*normal.height);
+    inputBytes = Math.max(inputBytes,bytes);
+    wasmBytes = Math.max(wasmBytes,required);
+    mips ||= header.policy.mipmaps;
+  }
+  if (!pixels) throw Error('No supported upright SBS photos fit decoder memory');
+  width = Math.min(width,limits[0]);
+  height = Math.min(height,limits[1]);
+  return {capacity:{width,height},inputBytes,outputBytes:Math.min(pixels,width*height)*4,wasmBytes,mips,limits};
 }
 
 // One arena for the worker lifetime. The only large transferable output
 // goes back to the worker after upload, including cancelled partial uploads.
-export function createScratch(module) {
+export function createScratch(module, plan) {
   let pixels, rowBytes, eyeBytes, written, height;
   const noop = () => 0;
   function fail(code) {
@@ -66,7 +143,12 @@ export function createScratch(module) {
     },
   });
   lib._initialize();
+  if (plan) lib.prepare(plan.wasmBytes);
+  const initialStack = lib.__stack_pointer.value;
   return (bytes, limits, recycled, reduced = false) => {
+    // A malformed JPEG can throw through a WASM import. Rewind its C stack
+    // as well as the arena before decoding the next photo.
+    lib.__stack_pointer.value = initialStack;
     const src = lib.reserve(bytes.byteLength);
     new Uint8Array(lib.memory.buffer, src, bytes.byteLength).set(bytes);
     const original = inspectJPEG(lib.memory.buffer, src, bytes.byteLength);
@@ -77,6 +159,7 @@ export function createScratch(module) {
     rowBytes = size.width * 2;
     eyeBytes = rowBytes * height;
     const reuse = recycled?.byteLength >= 2 * eyeBytes;
+    if (plan && !reuse) fail(2);
     pixels = reuse ? new Uint8Array(recycled) : new Uint8Array(2 * eyeBytes);
     written = 0;
     lib.decode(src, bytes.byteLength, w, h, size.width, height);
@@ -98,6 +181,11 @@ export function decode(buffer, module, limits) {
 }
 
 let compiled;
+function compile() {
+  return compiled ??= WebAssembly.compileStreaming(fetch(new URL('./vendor/jpeg.wasm', import.meta.url)))
+    .catch(e => { compiled=null; throw e; });
+}
+
 export class PhotoDecoder {
   reset() {
     this.rejectPending?.(new DOMException('Decoder stopped','AbortError'));
@@ -114,53 +202,52 @@ export class PhotoDecoder {
     image.pixels = null;
   }
 
-  async load(item, signal, limits) {
-    // ZIP extraction streams into reusable compressed-image storage. The
-    // worker returns ownership of that buffer alongside the decoded pair.
-    let input, blob;
-    if (item.readInto) {
-      if (!this.input || this.input.byteLength < item.bytes)
-        this.input = new ArrayBuffer(2 ** Math.ceil(Math.log2(item.bytes)));
-      input = new Uint8Array(this.input, 0, item.bytes);
-      await item.readInto(input, signal);
-    } else blob = await item.readBlob(signal);
-    signal.throwIfAborted();
-    compiled ??= WebAssembly.compileStreaming(fetch(new URL('./vendor/jpeg.wasm', import.meta.url)))
-      .catch(e => { compiled = null; throw e; });
-    const module = await compiled;
-    signal.throwIfAborted();
-    this.worker ??= new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  async send(message, transfer, signal) {
     const worker = this.worker;
     let abort;
     try {
-      const result = await new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         this.rejectPending = reject;
-        abort = () => {
-          if (signal.reason !== 'superseded') reject(signal.reason);
-        };
-        signal.addEventListener('abort', abort);
+        abort = () => { if (signal.reason !== 'superseded') reject(signal.reason); };
+        signal.addEventListener('abort',abort);
         worker.onerror = event => reject(Error(event.message || 'Decoder unavailable'));
-        worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve(data);
-        worker.postMessage({ blob, input, module, limits }, input ? [input.buffer] : []);
+        worker.onmessage = ({data}) => {
+          if (data.input) { this.input=data.input; data.input=null; }
+          if (data.error) reject(Error(data.error));
+          else resolve(data);
+        };
+        worker.postMessage(message,transfer);
       });
-      if (result.input) {
-        this.input = result.input;
-        result.input = null;
-      }
-      return result;
-    } catch (error) {
-      this.reset();
-      throw error;
     } finally {
       this.rejectPending = null;
-      signal.removeEventListener('abort', abort);
+      signal.removeEventListener('abort',abort);
       worker.onmessage = worker.onerror = null;
     }
   }
+
+  async prepare(plan, signal) {
+    const module = await compile();
+    signal.throwIfAborted();
+    this.input = new ArrayBuffer(plan.inputBytes);
+    this.worker = new Worker(new URL('./worker.js', import.meta.url), {type:'module'});
+    return this.send({module,plan},[],signal);
+  }
+
+  async load(item, signal) {
+    signal.throwIfAborted();
+    if (item.header?.error) throw Error(item.header.error);
+    if (!this.input || item.bytes > this.input.byteLength) throw Error('JPEG exceeds session allocation');
+    const input = new Uint8Array(this.input,0,item.bytes);
+    await item.readInto(input,signal);
+    signal.throwIfAborted();
+    return this.send({input},[input.buffer],signal);
+  }
 }
 
+// Standalone decoder used by the pixel-comparison harness.
 export async function loadPhoto(item, signal, limits) {
-  const decoder = new PhotoDecoder();
-  try { return await decoder.load(item, signal, limits); }
-  finally { decoder.reset(); }
+  const blob = await item.readBlob(signal);
+  const module = await compile();
+  signal.throwIfAborted();
+  return decode(await blob.arrayBuffer(),module,limits);
 }

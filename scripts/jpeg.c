@@ -16,11 +16,13 @@ static void warning(j_common_ptr c, int level) { if (level < 0) fail(1); }
 // Grow beyond the initial data/stack pages. IJG pools, the JPEG input,
 // resampling tables and the row ring all rewind together between images.
 static size_t base, cursor, end;
+static int locked;
 static void *alloc(size_t bytes) {
     if (bytes > 536870912u - cursor) fail(2);
     size_t start = cursor;
     cursor = (cursor + bytes + 15u) & ~15u;
     if (cursor > end) {
+        if (locked) fail(2);
         size_t pages = (cursor - end + 65535u) >> 16;
         if (__builtin_wasm_memory_grow(0, pages) != (end >> 16)) fail(2);
         end += pages << 16;
@@ -32,6 +34,13 @@ void *reserve(size_t bytes) {
     if (!base) base = end = __builtin_wasm_memory_size(0) << 16;
     cursor = base;
     return alloc(bytes);
+}
+
+// Reserve the session high-water mark once. A malformed input must never
+// force memory.grow while the user is browsing.
+void prepare(size_t bytes) {
+    reserve(bytes);
+    locked = 1;
 }
 
 // IJG's system memory hooks. Freeing an individual pool is unnecessary

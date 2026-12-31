@@ -139,3 +139,29 @@ test('cancelling Deflate during payload reads does not poison re-entry', async (
   assert.deepEqual(await (await item.readBlob()).arrayBuffer(),bytes.buffer);
   await album.dispose();
 });
+
+test('entry reads only header prefixes, caches metadata and leaves ZIP contents reusable',async()=>{
+  const {inspectAlbum,sessionPlan}=await import('../public/stereo-webxr/decode.js');
+  const album=new Album(), jpeg=photo('entry.jpg',640,401,true);
+  assert.ok(jpeg.size>4096);
+  await album.add([jpeg,await archive(['a.jpg'],{level:0},jpeg),
+    await archive(['b.jpg'],{level:6},jpeg),new File(['broken'],'bad.jpg')]);
+  const signal=new AbortController().signal;
+  let probes=0;
+  for (const item of album.items) {
+    const prefix=item.prefix;
+    item.prefix=(n,signal)=>{probes++; assert.ok(n<=4096); return prefix(n,signal);};
+  }
+  await inspectAlbum(album.items,signal);
+  await inspectAlbum(album.items,signal);
+  assert.equal(probes,4);
+  assert.ok(album.items.at(-1).header.error);
+  for(const item of album.items.slice(0,3)) {
+    assert.equal(item.header.w,640,item.header.error);
+    const buffer=new Uint8Array(item.bytes);
+    await item.readInto(buffer,signal);
+    assert.deepEqual(buffer.buffer,await jpeg.arrayBuffer());
+  }
+  assert.equal(sessionPlan(album.items,[4096,2048]).inputBytes,jpeg.size);
+  await album.dispose();
+});

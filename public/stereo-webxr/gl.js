@@ -1,4 +1,4 @@
-import { panel } from './geometry.js';
+import { disabled, panel } from './geometry.js';
 
 const vertex = `#version 300 es
 uniform bool overlay;
@@ -19,6 +19,7 @@ in highp vec2 uv;
 uniform sampler2D image;
 uniform bool overlay;
 uniform vec2 pointer, size, region;
+uniform vec4 focusRect;
 uniform float opacity, phase;
 out vec4 color;
 void main() {
@@ -38,7 +39,11 @@ void main() {
   if (overlay) {
     color.rgb *= color.a;
     color *= opacity;
-    float d = length((uv - .5) * size - pointer);
+    vec2 pos = (uv - .5) * size;
+    vec2 edge = abs(pos - focusRect.xy) - focusRect.zw + .011;
+    float dist = length(max(edge, 0.)) + min(max(edge.x, edge.y), 0.) - .011;
+    if (abs(dist) < .0021) color = vec4(1.);
+    float d = length(pos - pointer);
     if (d < .005) color = d < .0035 ? vec4(1.) : vec4(.04,.08,.12,1.);
   }
 }`;
@@ -92,6 +97,39 @@ function bind(gl, tex, min = gl.LINEAR) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
 }
 
+// Immutable storage for both slots is created before the first photo load.
+// A mixed album can switch filtering without replacing the texture objects.
+export function createPhotoSlots(gl, capacity, mipmaps, count = 2) {
+  const slots = [];
+  const destroy = () => {
+    for (const slot of slots) for (const texture of slot.textures) gl.deleteTexture(texture);
+    slots.length = 0;
+  };
+  const width = capacity.width/2, height = capacity.height;
+  try {
+    for (let i=0;i<count;i++) {
+      const textures = [];
+      slots.push({fixed:true,capacity,mips:mipmaps,textures});
+      for (let eye=0;eye<2;eye++) {
+        const t = gl.createTexture();
+        if (!t) throw Error('Texture allocation failed');
+        textures.push(t);
+        bind(gl,t);
+        const levels = mipmaps ? 1 + Math.floor(Math.log2(Math.max(width,height))) : 1;
+        gl.texStorage2D(gl.TEXTURE_2D,levels,gl.RGBA8,width,height);
+        check(gl,'Photo workspace');
+      }
+    }
+    return {slots,destroy};
+  } catch (error) {
+    destroy();
+    if (mipmaps && !gl.isContextLost()) return createPhotoSlots(gl,capacity,false,count);
+    throw error;
+  } finally {
+    gl.bindTexture(gl.TEXTURE_2D,null);
+  }
+}
+
 // A large pair can be 192 MB before mipmaps. Limit how much gets submitted
 // in any one XR callback and keep the previous photo intact until both eyes
 // are complete. The caller owns the result only after step() returns a pair.
@@ -100,13 +138,19 @@ export function beginUpload(gl, { pixels, size, policy }, capacity = size, spare
   const rowBytes = width * 4;
   const batchRows = Math.max(1, Math.floor(8 * 1024 * 1024 / rowBytes));
   let textures = spare?.textures ?? [], row = 0, eye = 0, mips = policy.mipmaps;
+  const fixed = spare?.fixed;
+  if (fixed) {
+    if (size.width > capacity.width || size.height > capacity.height)
+      throw Error('Photo exceeds session workspace');
+    mips = mips && spare.mips;
+  }
 
   function cancel() {
-    for (const texture of textures) gl.deleteTexture(texture);
+    if (!fixed) for (const texture of textures) gl.deleteTexture(texture);
     textures = [];
     eye = row = 0;
   }
-  if (spare && (spare.capacity.width !== capacity.width ||
+  if (!fixed && spare && (spare.capacity.width !== capacity.width ||
       spare.capacity.height !== capacity.height || spare.mips !== mips)) cancel();
   function take() {
     const result = { textures, capacity, mips, fallback: policy.mipmaps && !mips };
@@ -126,7 +170,11 @@ export function beginUpload(gl, { pixels, size, policy }, capacity = size, spare
           const levels = mips ? 1 + Math.floor(Math.log2(Math.max(capacity.width/2, capacity.height))) : 1;
           gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, capacity.width/2, capacity.height);
           check(gl, 'Texture allocation');
-        } else gl.bindTexture(gl.TEXTURE_2D, textures[eye]);
+        } else {
+          gl.bindTexture(gl.TEXTURE_2D, textures[eye]);
+          if (fixed && !row) gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,
+            mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+        }
 
         const count = Math.min(budget, height - row);
         const offset = (eye * height + row) * rowBytes;
@@ -143,6 +191,12 @@ export function beginUpload(gl, { pixels, size, policy }, capacity = size, spare
         }
       }
     } catch (error) {
+      if (fixed) {
+        if (!mips || gl.isContextLost() || error.code !== gl.OUT_OF_MEMORY) throw error;
+        row = eye = 0;
+        mips = false;
+        return null;
+      }
       cancel();
       if (!mips || gl.isContextLost() || error.code === gl.INVALID_ENUM) throw error;
       mips = false;
@@ -219,9 +273,11 @@ export function viewports(left, right, requested, layer, scratch = [{},{}]) {
     ' · requested ' + requested?.width + '×' + requested?.height);
 }
 
-function paint(ctx, { dm, hover, count, message }) {
+// Units in metres, with the origin at the center of the panel and +Y up.
+const density = 1500;
+const selected = (button,cursor) => button.action === 'jump' && button.index <= cursor && cursor < button.end;
+export function paintPanel(ctx, { dm, targets, cursor, total, message }) {
   const { width, height } = ctx.canvas;
-  const scale = width / panel.width;
   ctx.clearRect(0, 0, width, height);
   ctx.save();
   ctx.translate(width/2, height/2);
@@ -230,36 +286,36 @@ function paint(ctx, { dm, hover, count, message }) {
   const box = (x,y,w,h,r,fill) => {
     ctx.fillStyle = fill;
     ctx.beginPath();
-    ctx.roundRect(x-w/2,y-h/2,w,h,r);
+    ctx.roundRect((x-w/2)*density,(-y-h/2)*density,w*density,h*density,r*density);
     ctx.fill();
   };
-  box(0, 0, 530, 190, 50, '#0b151df0');
-  for (const dir of [-1,1]) {
-    const active = dm !== (dir === 1 ? 80 : 10);
-    const x = dir * panel.offset * scale;
-    const side = panel.side * scale;
-    box(x, 0, side, side, 35, active ? (dir === hover ? '#fff' : '#89efce') : '#536164');
-    ctx.fillStyle = '#10231e';
-    ctx.font = 'bold 86px sans-serif';
-    ctx.fillText(dir < 0 ? '−' : '+', x, 6);
+  const text = (label,x,y,font,fill,max) => {
+    ctx.fillStyle = fill;
+    ctx.font = font + 'px system-ui, sans-serif';
+    ctx.fillText(label,x*density,-y*density,max*density);
+  };
+  const mint = '#91efd1', white = '#f4fcfa', dark = '#092721';
+  box(0,0,.77,.524,.037,'#0b171df7');
+  for (const y of [.03,-.147]) box(0,y,.718,.0015,.0007,'#345056');
+  text((dm/10).toFixed(1) + ' m',0,panel.distanceY,'bold 52',white,.14);
+  text((cursor+1) + ' / ' + total,0,.146,'600 35','#c5dadb',.33);
+  for (const button of targets) {
+    const { action, label, x, y, width:w, height:h } = button;
+    const off = disabled(button,dm);
+    const jump = action === 'jump';
+    const active = selected(button,cursor);
+    const distance = action === 'nearer' || action === 'farther';
+    const accent = active || distance;
+    const fill = off ? '#19262c' : accent ? mint : jump ? '#263c46' :
+      action === 'exit' ? '#26363e' : '#20504c';
+    box(x,y,w,h,.011,fill);
+    const font = distance ? 'bold 70' : jump ? 'bold 37' : '600 36';
+    text(label,x,y,font,off ? '#65757a' : accent ? dark : white,w-.008);
+    if (active) box(x,y-.022,.021,.003,.0015,'#136454');
   }
-  ctx.fillStyle = 'white';
-  ctx.font = 'bold 48px sans-serif';
-  ctx.fillText((dm/10).toFixed(1) + ' m', 0, -19);
-  ctx.font = '28px sans-serif';
-  ctx.fillText(count, 0, 35, 170);
-  const exitY = -panel.exitY * scale;
-  const highlighted = hover === 'exit';
-  box(0, exitY, panel.exitWidth * scale, panel.exitHeight * scale, 36,
-    highlighted ? '#fff' : '#20353dfc');
-  ctx.fillStyle = highlighted ? '#10231e' : '#f2f8f6';
-  ctx.font = 'bold 43px sans-serif';
-  ctx.fillText('Exit VR', 0, exitY + 2);
   if (message) {
-    ctx.font = '28px sans-serif';
-    box(0, -154, Math.min(width, ctx.measureText(message).width+100), 76, 30, '#0b151df0');
-    ctx.fillStyle = 'white';
-    ctx.fillText(message, 0, -154, width-40);
+    box(0,.293,.76,.044,.015,'#0b171df7');
+    text(message,0,.293,'500 27',white,.72);
   }
   ctx.restore();
 }
@@ -268,11 +324,16 @@ function paint(ctx, { dm, hover, count, message }) {
 // behind after a pass, even when the runtime rejects an attachment.
 export function renderer(gl) {
   const shader = program(gl);
-  const uniform = Object.fromEntries(['overlay','projection','view','model','opacity','pointer','size','phase','region']
+  const uniform = Object.fromEntries(['overlay','projection','view','model','opacity','pointer','size','phase','region','focusRect']
     .map(key => [key, gl.getUniformLocation(shader, key)]));
   const fbo = gl.createFramebuffer();
   const ui = gl.createTexture();
-  const ctx = new OffscreenCanvas(panel.width*2000, panel.height*2000).getContext('2d', { willReadFrequently: true });
+  const ctx = new OffscreenCanvas(panel.width*density, panel.height*density).getContext('2d', { willReadFrequently: true });
+  function updateRect(x,y,width,height) {
+    const pixels = ctx.getImageData(x,y,width,height).data;
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
+      new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
+  }
   let last;
   // Both eyes usually share a single swapchain target. Keep it bound for
   // both draws to avoid a second framebuffer transition on tiled GPUs.
@@ -377,25 +438,33 @@ export function renderer(gl) {
       pass(subs, inset ? insetPorts : ports, textures, null, null, 0, null, inset);
     },
     controls(views, subs, model, hit, opacity, info, spinner) {
-      if (opacity && (!last || info.dm !== last.dm || info.hover !== last.hover ||
-          info.count !== last.count || info.message !== last.message)) {
-        paint(ctx, info);
-        // Use the same typed-array path as the photos. Avoid a browser
-        // canvas-to-texture conversion while XR owns the swapchain.
-        // Moving into or out of Exit VR also refreshes the lower row.
-        const full = !last || info.message !== last.message ||
-          (info.hover === 'exit') !== (last.hover === 'exit');
-        const [x,y,width,height] = full ? [0,0,ctx.canvas.width,ctx.canvas.height]
-          : [ctx.canvas.width/2-270,ctx.canvas.height/2-96,540,192];
-        const pixels = ctx.getImageData(x,y,width,height).data;
+      // Pointer motion is shader-only. Navigation uploads the counter and at
+      // most two changed tiles, using the existing controls texture.
+      if (opacity && (!last || info.dm !== last.dm || info.cursor !== last.cursor ||
+          info.message !== last.message)) {
+        paintPanel(ctx, info);
         gl.bindTexture(gl.TEXTURE_2D, ui);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
-          new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
+        if (!last) updateRect(0,0,ctx.canvas.width,ctx.canvas.height);
+        else {
+          if (info.message !== last.message) updateRect(0,0,ctx.canvas.width,84);
+          if (info.dm !== last.dm) updateRect(360,120,480,120);
+          if (info.cursor !== last.cursor) {
+            updateRect(340,236,520,50);
+            for (const b of info.targets) {
+              if (selected(b,info.cursor) !== selected(b,last.cursor))
+                updateRect(Math.round(ctx.canvas.width/2 + b.x*density)-50,
+                  Math.round(ctx.canvas.height/2 - b.y*density)-50,100,100);
+            }
+          }
+        }
         check(gl, 'Panel upload');
         last = info;
       }
       gl.uniform1i(uniform.overlay, 1);
       gl.uniform1f(uniform.opacity, opacity);
+      const focus = hit?.button;
+      if (focus) gl.uniform4f(uniform.focusRect,focus.x,-focus.y,focus.width/2,focus.height/2);
+      else gl.uniform4f(uniform.focusRect,2,2,0,0);
       gl.uniform2f(uniform.pointer, hit?.x ?? 2, -(hit?.y ?? 2));
       pass(subs, null, null, views, model, opacity, spinner);
     },
