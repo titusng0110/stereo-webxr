@@ -94,6 +94,7 @@ export async function exerciseSession(stressCount = 0) {
     const dx=side?1.7*s+x*c:x,dy=side?y:-1.7*s+y*c,dz=side?-1.7*c+x*s:-1.7*c-y*s;
     const length=Math.hypot(dx,dy,dz);
     const ray=new XRRigidTransform({x:origin});
+    ray.range=length;
     ray.matrix.set([-dx/length,-dy/length,-dz/length],8);
     return ray;
   }
@@ -344,18 +345,35 @@ export async function exerciseSession(stressCount = 0) {
   const reads = [];
   items.length=0;
   for(let i=1;i<=40;i++) items.push({...other,name:i+'.jpg',readInto: async out=>{reads.push(i); await other.readInto(out);}});
-  const left = {hand:{},handedness:'left',targetRayMode:'tracked-pointer',profiles:['generic-hand-select']};
-  const right = {...left,handedness:'right',gamepad:{buttons:[{pressed:false}]}};
+  // The browser-supplied ray always misses the navigation panel. Neither
+  // hand should ever use it, even for a target on the right.
+  ray=aim('side',0,-.055);
+  const left = {hand:new Map(),handedness:'left',targetRayMode:'tracked-pointer',profiles:['generic-hand-select']};
+  const right = {...left,hand:new Map(),handedness:'right',gamepad:{buttons:[{pressed:false}]}};
+  const joint='index-finger-phalanx-proximal';
+  frame.getJointPose=space=>space.pose;
+  function pointHand(hand,panel,x,y,distance) {
+    const goal=aim(panel,x,y,distance);
+    const m=goal.matrix, part=.27;
+    const position={
+      x:(hand===left?-.10:.10)*(1-part)-part*goal.range*m[8],
+      y:-.14*(1-part)-part*goal.range*m[9],
+      z:-part*goal.range*m[10],
+    };
+    hand.hand.set(joint,{pose:{transform:new XRRigidTransform(position)}});
+  }
   const fire = (name,inputSource) => session.dispatchEvent(Object.assign(new Event(name),{inputSource,frame}));
   function pinch(hand,x,y,panel='nav',distance=3.6) {
-    ray=aim(panel,x,y,distance);
+    pointHand(hand,panel,x,y,distance);
+    tick();
     fire('selectstart',hand);
     const count=reads.length;
+    pointHand(hand,'side',0,-.055,distance); // Release drift must not hit Exit VR.
     for(let i=0;i<4;i++) tick();
     check(reads.length===count,'Held pinch repeated');
-    ray=aim('side',0,-.055); // Release drift must not hit Exit VR.
     fire('select',hand);
     fire('selectend',hand);
+    hand.hand.clear();
   }
   const navigate = async (hand,x,y,number) => {
     const before=uploads;
@@ -369,6 +387,14 @@ export async function exerciseSession(stressCount = 0) {
   const before=uploads;
   await start(0);
   await until(()=>uploads===before+2);
+  pointHand(left,'nav',.273,.117,3.6);
+  tick();
+  fire('selectstart',left);
+  left.hand.clear();
+  tick();
+  fire('select',left);
+  fire('selectend',left);
+  check(reads.length===1 && !exit,'Lost tracking committed a stale click');
   right.gamepad.buttons[4]={pressed:true};
   await navigate(left,-.273,.117,40);
   await navigate(right,.273,.117,1);

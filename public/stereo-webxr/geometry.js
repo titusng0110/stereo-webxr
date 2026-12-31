@@ -164,6 +164,22 @@ export function loadingIndicator(anchor, distance, photo = center(anchor,distanc
   return { position, size: .072 * depth };
 }
 
+// A single ray for all hand targets. A virtual pivot just below and to the
+// side of the viewer sets the direction, but picking starts at the index
+// knuckle. Unlike the fingertip, this joint barely moves during a pinch.
+export function handRay(out, eye, knuckle, side) {
+  const lateral = side === 'left' ? -.10 : .10;
+  const dx = eye[12] + lateral*eye[0] - .14*eye[4] - knuckle[12];
+  const dy = eye[13] + lateral*eye[1] - .14*eye[5] - knuckle[13];
+  const dz = eye[14] + lateral*eye[2] - .14*eye[6] - knuckle[14];
+  const length = Math.hypot(dx,dy,dz);
+  if (!Number.isFinite(length) || length < .05) return false;
+  // intersect() uses the origin and the negative Z column only.
+  out[8]=dx/length; out[9]=dy/length; out[10]=dz/length;
+  out[12]=knuckle[12]; out[13]=knuckle[13]; out[14]=knuckle[14];
+  return true;
+}
+
 export function intersect(panels, {matrix:m}, dm) {
   let hit=null;
   for (const panel of panels) {

@@ -3,7 +3,7 @@
 export async function exerciseInputs() {
   const {inputVisuals,multiply}=await import('./inputs.js');
   const {renderer}=await import('./gl.js');
-  const {createPanels}=await import('./geometry.js');
+  const {createPanels,handRay}=await import('./geometry.js');
   const check=(v,m)=>{if(!v)throw Error(m);};
   const bytes=await (await fetch('./vendor/inputs.bin')).arrayBuffer();
   const size=new DataView(bytes).getUint32(0,true), start=Math.ceil(size/4)*4+4;
@@ -65,10 +65,17 @@ export async function exerciseInputs() {
     getPose:matrix=>({transform:{matrix}}),
   };
   const panel=identity.slice(); panel[14]=-.9;
-  function capture(sources,time,active=false) {
+  function capture(sources,time,active=false,withRays=false) {
     const aimed=active?sources[0]:null;
-    const hit=active?{x:0,y:.10}:null;
-    inputs.update(frame,{},sources,time,aimed,hit,panel,new Set([aimed]));
+    const hit=active?{x:0,y:.10,panel:{matrix:panel}}:null;
+    const rays={};
+    if (withRays) for (const source of sources) {
+      const matrix=new Float32Array(16);
+      const knuckle=source.hand.get('index-finger-phalanx-proximal');
+      check(handRay(matrix,identity,knuckle,source.handedness),'Missing hand ray');
+      rays[source.handedness]={source,matrix,hit:source===aimed?hit:null};
+    }
+    inputs.update(frame,{},sources,time,aimed,hit,panel,new Set([aimed]),rays);
     draw.controls(views,subs,createPanels(1),hit,0,{},null,inputs);
     const pixels=new Uint8Array(2*w*h*4);
     gl.bindFramebuffer(gl.FRAMEBUFFER,out);
@@ -93,11 +100,20 @@ export async function exerciseInputs() {
   }
   const initial=capture(hands,0);
   row(initial,0);
+  const guide=capture(hands,10,false,true);
+  for (let eye=0;eye<2;eye++) {
+    let extra=0;
+    for (let y=0;y<h;y++) for(let x=eye*w;x<(eye+1)*w;x++) {
+      const a=(y*2*w+x)*4+3;
+      if (!initial[a] && guide[a]) extra++;
+    }
+    check(extra>20,'No aiming beam between panels in eye '+eye);
+  }
   hands[0].hand.get('index-finger-tip')[12]+=.015;
   hands[0].hand.get('index-finger-phalanx-distal')[12]+=.015;
   check(capture(hands,100).some((v,i)=>v!==initial[i]),'Finger did not move');
-  check(capture(hands,150,true).some((v,i)=>v!==initial[i]),'Pinch or beam missing');
-  check(!capture(hands,4000).some(Boolean),'Idle hands should fade');
+  check(capture(hands,150,true,true).some((v,i)=>v!==initial[i]),'Pinch or beam missing');
+  check(!capture(hands,4000,false,true).some(Boolean),'Idle hands and beams should fade');
   const controllers=capture(pads,4100);
   row(controllers,h);
   pads[1].gamepad.axes[2]=.8;

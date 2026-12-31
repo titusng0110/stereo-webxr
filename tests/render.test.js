@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capture, center, decodeSize, fit, intersect, loadingIndicator, lookingAtPanel, createPanels, positionPanels, photoCenter, minificationPolicy, photoHalfExtents, stepDistance } from '../public/stereo-webxr/geometry.js';
+import { capture, center, decodeSize, fit, handRay, intersect, loadingIndicator, lookingAtPanel, createPanels, positionPanels, photoCenter, minificationPolicy, photoHalfExtents, stepDistance } from '../public/stereo-webxr/geometry.js';
 import { createScratch, decode, inspectJPEG, sessionPlan } from '../public/stereo-webxr/decode.js';
 import { beginUpload, quadSubImage, upload, viewports, xrBoundary } from '../public/stereo-webxr/gl.js';
 import { Buttons } from '../public/stereo-webxr/xr.js';
@@ -163,6 +163,32 @@ test('both panels grow physically but appear about 20 percent smaller at the new
       near(physical,extent*17/15);
       const ratio=Math.atan2(physical/2,1.7)/Math.atan2(extent/2,1.2);
       assert.ok(ratio>.795 && ratio<.815);
+    }
+  }
+});
+
+test('one knuckle ray reaches every control with either hand while looking down or right',()=>{
+  const panels=createPanels(40), anchor=capture(pose()), photo=center(anchor,3.6);
+  const pointer={matrix:new Float32Array(16)};
+  for (const eye of [[0,1.6,0],[.33,1.4,-.2]]) {
+    positionPanels(panels,anchor,pose(...eye).matrix,photo,photoHalfExtents(6000,3000));
+    for (const panel of panels) for (const side of ['left','right']) {
+      const m=panel.matrix;
+      const head=pose(...eye).matrix;
+      for (const axis of [0,4,8]) {
+        const basis=unit(Array.from(m.slice(axis,axis+3)));
+        head.splice(axis,3,...basis);
+      }
+      const pivot=eye.map((p,j)=>p+(side==='left'?-.1:.1)*head[j]-.14*head[4+j]);
+      for (const button of panel.buttons) {
+        const goal=point(m,button.x,button.y);
+        const knuckle=pivot.map((p,i)=>p+.28*(goal[i]-p));
+        assert.ok(handRay(pointer.matrix,head,pose(...knuckle).matrix,side));
+        near(Math.hypot(...between(point(pointer.matrix),knuckle)),0);
+        assert.equal(intersect(panels,pointer,36)?.button,button);
+      }
+      assert.equal(handRay(pointer.matrix,head,pose(...pivot).matrix,side),false);
+      assert.equal(handRay(pointer.matrix,head,pose(NaN).matrix,side),false);
     }
   }
 });

@@ -2,6 +2,12 @@
 
 The most recent measurements appear first. Earlier entries document regressions and their fixes. The panel position, controls, default distance and memory policy changed during development. See the [README](README.md) for current behavior and test commands.
 
+## Hand aiming on both panels
+
+The Quest user reported a tracked hand with no beam over the navigation panel. The previous beam depended on a hit from the browser’s emulated pointing ray. Hand picking and drawing now share a knuckle-based ray, with a visible guide while moving between panels.
+
+All 34 Node tests passed. Both simulated hands reached all 25 targets with the head tilted toward either panel. In Chrome, the simulated browser ray was deliberately aimed at Exit VR while joint-based pinches selected Previous, Next and jump targets. Tests checked both eyes for a beam on a miss, cancellation on tracking loss, no repeat from a held pinch, no target change on release drift, and controller operation. The local 40-load run had no new texture allocations during browsing. Physical Quest tracking and aiming comfort still need an on-device check.
+
 ## Smaller apparent controls at 1.7 m
 
 The default photo distance is 3.6 m. Both panels are 1.7 m away with 4° gaps. The physical panels grew by 13⅓% compared with the 1.2 m version. Their angular widths and heights decreased by 18.8–19.9%. The same model scale applies to pointing, hit testing and drawing without resizing the texture.

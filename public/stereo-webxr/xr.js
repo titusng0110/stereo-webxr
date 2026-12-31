@@ -1,5 +1,5 @@
 import { Playlist, releaseZipWorkers } from './album.js';
-import { capture, createPanels, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, photoHalfExtents, stepDistance } from './geometry.js';
+import { capture, createPanels, handRay, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, photoHalfExtents, stepDistance } from './geometry.js';
 import { PhotoDecoder, inspectAlbum, sessionPlan, textureLimits } from './decode.js';
 import { beginUpload, createPhotoSlots, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
 import { inputVisuals } from './inputs.js';
@@ -47,6 +47,10 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   const placeholder = photoHalfExtents(2,1);
   let moved = true;
   const pinches = new Map();
+  const handRays = {
+    left: { matrix: new Float32Array(16) },
+    right: { matrix: new Float32Array(16) },
+  };
   const afterXR = xrBoundary(gl);
   const events = new AbortController();
   const listen = (target, event, handler) => target.addEventListener(event, handler, { signal: events.signal });
@@ -201,23 +205,39 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     lastDimensions = dimensions;
   }
 
-  function pointer(frame, source) {
-    if (!anchor || source.targetRayMode !== 'tracked-pointer' || !(hand(source) || touch(source))) return null;
+  function controllerPointer(frame, source) {
+    if (!anchor || !touch(source)) return null;
     const pose = frame.getPose(source.targetRaySpace, space);
     return pose && intersect(panels, pose.transform, dm);
   }
-  // A pinch can move the pointing ray. Remember its starting target, then
-  // activate only on the browser's completed select, never a gamepad poll.
-  function pinchStart({ frame, inputSource }) {
-    if (hand(inputSource)) pinches.set(inputSource, pointer(frame, inputSource));
+  function handPointer(frame, source, eye) {
+    const ray = handRays[source.handedness];
+    const joint = source.hand?.get?.('index-finger-phalanx-proximal');
+    const pose = joint && frame.getJointPose?.(joint,space);
+    if (!ray || !pose || !handRay(ray.matrix,eye,pose.transform.matrix,source.handedness)) {
+      if (pinches.has(source)) pinches.set(source,null);
+      return null;
+    }
+    ray.source=source;
+    ray.hit=pinches.has(source) ? pinches.get(source) : intersect(panels,ray,dm);
+    return ray.hit;
+  }
+  // Lock the exact hover that was drawn. Input event frames cannot be
+  // used to obtain a new viewer pose. Only a completed select activates it.
+  function pinchStart({ inputSource }) {
+    if (!hand(inputSource)) return;
+    const ray=handRays[inputSource.handedness];
+    pinches.set(inputSource,ray?.source===inputSource ? ray.hit : null);
   }
   function resetInput() {
     pinches.clear();
+    handRays.left.source=handRays.right.source=null;
     buttons.reset();
   }
   function select({ frame, inputSource }) {
     if (closing || ended) return;
-    const hit = pinches.has(inputSource) ? pinches.get(inputSource) : pointer(frame, inputSource);
+    const hit = hand(inputSource) ? pinches.get(inputSource) : controllerPointer(frame, inputSource);
+    pinches.delete(inputSource);
     const button = hit?.button;
     if (!button) return;
     lastActive = performance.now();
@@ -259,18 +279,18 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     // Reposition only after a replacement has actually reached the screen.
     positionPanels(panels,anchor,eye,photo,current?.visible ?? placeholder);
     let hit, aimed;
+    handRays.left.source=handRays.right.source=null;
     for (const source of sources) {
       const pinching = pinches.has(source);
-      const point = pinching ? pinches.get(source) : pointer(frame,source);
-      if (!hit || (point?.button && (!hit.button || pinching))) {
+      const point = hand(source) ? handPointer(frame,source,eye) : controllerPointer(frame,source);
+      if (!hit || (point?.button && (pinching || (!hit.button && !pinches.has(aimed))))) {
         hit = point;
         aimed = source;
       }
-      if (pinching && hit?.button) break;
     }
     const now = performance.now();
     if (inputs) {
-      try { inputs.update(frame,space,sources,now,aimed,hit,hit?.panel.matrix,pinches); }
+      try { inputs.update(frame,space,sources,now,aimed,hit,hit?.panel.matrix,pinches,handRays); }
       catch (error) { disableModels(error); }
     }
     if (hit || delta || lookingAtPanel(panels[0],pose.transform) || lookingAtPanel(panels[1],pose.transform)) lastActive = now;

@@ -20,7 +20,8 @@ void main() {
     vec3 b = (view * vec4(target,1.)).xyz;
     vec3 p = gl_VertexID < 2 ? a : b;
     vec3 across = cross(a,b);
-    p += (gl_VertexID % 2 == 0 ? -1. : 1.) * .00095 * across / max(length(across), .00001);
+    float radius = hand ? max(.0012, -.0016*p.z) : .00095;
+    p += (gl_VertexID % 2 == 0 ? -1. : 1.) * radius * across / max(length(across), .00001);
     gl_Position = projection * vec4(p,1.);
     return;
   }
@@ -51,7 +52,7 @@ uniform bool hand, beam;
 out vec4 color;
 void main() {
   vec3 mint = vec3(.48,1.,.82);
-  if (beam) { color = vec4(mint,1.) * .66; return; }
+  if (beam) { color = vec4(mint,1.) * .66 * alpha; return; }
   vec3 n=normalize(N), v=normalize(V);
   vec3 light=normalize(vec3(-.35,.84,.48));
   float edge=pow(1.-abs(dot(n,v)),3.);
@@ -239,7 +240,7 @@ export async function inputVisuals(gl,signal) {
   return {
     destroy,
     get visible(){return visible;},
-    update(frame,space,sources,now,aimed,hit,panelMatrix,pinches) {
+    update(frame,space,sources,now,aimed,hit,panelMatrix,pinches,handRays) {
       visible=false;
       for (const m of models) {
         m.alpha=0;
@@ -253,9 +254,12 @@ export async function inputVisuals(gl,signal) {
           continue;
         }
         const r=m.reference, p=m.last;
-        m.beam=source===aimed && !!hit;
+        const ray=m.names && handRays?.[m.side];
+        const tracked=ray?.source===source;
+        const point=m.names ? (tracked ? ray.hit : null) : (source===aimed ? hit : null);
+        m.beam=tracked || !!point;
         m.pinch=m.names && pinches.has(source)?1:0;
-        let moved=m.source!==source || m.beam || m.pinch ||
+        let moved=m.source!==source || point || m.pinch ||
           Math.abs(r[12]-p[12])+Math.abs(r[13]-p[13])+Math.abs(r[14]-p[14])>.009;
         for (let j=0;!moved && j<11;j++) moved=Math.abs(r[j]-p[j])>.05;
         if (m.names) {
@@ -272,9 +276,13 @@ export async function inputVisuals(gl,signal) {
         if (!m.alpha) continue;
         visible=true;
         if (m.beam) {
+          const matrix=point?.panel?.matrix ?? panelMatrix;
           for(let j=0;j<3;j++) {
-            m.origin[j]=m.names ? m.tip[j] : r[12+j]-.055*r[8+j];
-            m.target[j]=panelMatrix[12+j]+panelMatrix[j]*hit.x+panelMatrix[4+j]*hit.y;
+            m.origin[j]=tracked ? ray.matrix[12+j] : r[12+j]-.055*r[8+j];
+            // Let a moving hand show where it's aiming even between panels.
+            m.target[j]=point
+              ? matrix[12+j]+matrix[j]*point.x+matrix[4+j]*point.y
+              : m.origin[j]-.75*ray.matrix[8+j];
           }
         }
       }
