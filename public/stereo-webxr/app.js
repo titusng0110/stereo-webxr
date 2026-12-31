@@ -1,4 +1,6 @@
 import { Album } from './album.js';
+import { albumPlans, compile, inspectAlbum, textureLimits } from './decode.js';
+import { preloadModels } from './inputs.js';
 import { run } from './xr.js';
 
 const get = id => document.getElementById(id);
@@ -7,12 +9,36 @@ const filter = media.accept;
 const album = new Album();
 const canvas = document.createElement('canvas');
 let cursor = 0, gl, busy = false, ready = false;
+const lifetime = new AbortController();
+let headers = Promise.resolve();
+// Start all static work at page load. Keep file selection usable during it.
+const assets = Promise.allSettled([compile(),preloadModels()]);
 const plural = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
 
 function update() {
   get('add').disabled = get('all').disabled = get('lowMemory').disabled = busy;
   get('count').value = plural(album.items.length, 'photo');
   enter.disabled = busy || !ready || !album.items.length;
+}
+function scanSelection(added) {
+  const end=album.items.length;
+  const batch=album.items.slice(-added);
+  const status=get('dimensions');
+  status.hidden=false;
+  status.textContent='Checking photo dimensions…';
+  headers=headers.then(async()=>{
+    await inspectAlbum(batch,lifetime.signal,(checked,total)=>{
+      if (end===album.items.length && checked%20===0)
+        status.textContent='Checking photo dimensions · '+checked+' / '+total;
+    });
+    if (end!==album.items.length || lifetime.signal.aborted) return;
+    const limits=gl && !gl.isContextLost() ? textureLimits(gl) : [65536,65536];
+    return albumPlans(album.items,limits);
+  }).catch(error=>{
+    if (!lifetime.signal.aborted) console.warn('Header preview failed',error.message);
+  }).finally(()=>{
+    if (end===album.items.length) status.hidden=true;
+  });
 }
 function report(detail) {
   const details = document.querySelector('details');
@@ -45,6 +71,9 @@ media.onchange = async () => {
     result.textContent = 'Received ' + plural(received,'file') + ' · Added ' + plural(added,'photo') +
       (groups.length ? ' from ' + groups.join(' and ') : '') + ' · ' + album.items.length + ' total';
     errors.forEach(report);
+    // Work ahead while the user prepares to enter. Entry joins this same
+    // promise, without losing the click gesture required by requestSession.
+    if (added) scanSelection(added);
   } catch (error) { result.textContent = error.message; }
   finally { busy = false; update(); }
 };
@@ -59,8 +88,13 @@ async function prepare() {
     gl = canvas.getContext('webgl2', { xrCompatible: true, alpha: true, antialias: false });
     if (!gl) throw Error('WebGL 2 is required.');
     await gl.makeXRCompatible();
+    support.textContent = 'Preparing the viewer…';
+    const [decoder,models] = await assets;
+    if (decoder.status === 'rejected') throw Error('Could not load the JPEG decoder. Reload this page to retry.');
     ready = true;
-    support.textContent = 'Add photos before entering VR. Reload to clear your album.';
+    support.textContent = models.status === 'rejected'
+      ? '3D models unavailable. You can still use the pointer.'
+      : 'Ready for VR. Reload to clear your album.';
   } catch (error) { support.textContent = error.message; }
   update();
 }
@@ -68,17 +102,33 @@ enter.onclick = async () => {
   if (enter.disabled) return;
   busy = true;
   update();
+  const timing = { started:performance.now(), headers };
+  get('timing').hidden = true;
   try {
     const session = await navigator.xr.requestSession('immersive-vr', {
       requiredFeatures: ['layers'], optionalFeatures: ['local-floor', 'hand-tracking'],
     });
+    timing.session=performance.now();
     support.textContent = 'In VR · Look 65° right. Point and pinch or use the trigger.';
     await run(session, gl, album.items, cursor, (index, reason) => {
       cursor = index;
       busy = false;
       support.textContent = reason || 'Album saved until you reload this page.';
+      if (timing.shown) {
+        const ms=(end,start)=>Math.round(end-start)+' ms';
+        get('timing').hidden=false;
+        get('timing').querySelector('summary').textContent='First photo · '+ms(timing.shown,timing.started);
+        get('timing').querySelector('p').textContent=[
+          'Quest session '+ms(timing.session,timing.started),
+          'Remaining header checks '+ms(timing.scanned,timing.inspectStart),
+          'XR and decoder setup '+ms(timing.ready,timing.session+timing.scanned-timing.inspectStart),
+          'Local file read '+ms(timing.read,timing.ready),
+          'Checksum and JPEG decode '+ms(timing.decoded,timing.read),
+          'Upload and first draw '+ms(timing.shown,timing.decoded),
+        ].join(' · ');
+      }
       update();
-    }, report, get('lowMemory').checked);
+    }, report, get('lowMemory').checked, timing);
   } catch (error) {
     busy = false;
     support.textContent = 'Could not enter VR. Check permissions and WebXR Layers support. ' + error.message;
@@ -92,5 +142,7 @@ canvas.addEventListener('webglcontextlost', event => {
   update();
 });
 canvas.addEventListener('webglcontextrestored', prepare);
-window.addEventListener('pagehide', event => { if (!event.persisted) album.dispose(); });
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) { lifetime.abort(); album.dispose(); }
+});
 prepare();

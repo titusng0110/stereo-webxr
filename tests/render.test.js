@@ -105,8 +105,8 @@ test('stable anchor, vertical fallback, ray hit areas and distance clamps', () =
   up.matrix[10] = 0;
   assert.equal(intersect(controls,up),null);
   assert.equal(capture(up).fz,-1);
-  assert.equal(stepDistance(38,1),40);
-  assert.equal(stepDistance(40,-1),38);
+  assert.equal(stepDistance(39,1),41);
+  assert.equal(stepDistance(41,-1),39);
   assert.equal(stepDistance(10,-1),10);
   assert.equal(stepDistance(80,1),80);
 });
@@ -319,4 +319,22 @@ test('incremental uploads stay within budget, preserve all eye rows and clean up
   assert.equal(result.textures.length,2);
   assert.equal(offset,image.pixels.byteLength);
   assert.equal(mips,2);
+});
+
+test('WASM ZIP CRC matches the standard check value and rejects changed JPEG data', async () => {
+  const bytes = new Uint8Array(await photo('a.jpg',80,35,true).arrayBuffer());
+  const scan = createScratch(module);
+  const {crc32} = await import('node:zlib');
+  const pad = new Uint8Array(bytes.length+3);
+  pad.set(bytes);
+  const crc = crc32(bytes);
+  assert.doesNotThrow(()=>scan(bytes,native,null,false,crc));
+  assert.throws(()=>scan(bytes,native,null,false,crc^1), /checksum mismatch/);
+  pad[15]^=1;
+  assert.throws(()=>scan(pad.subarray(0,bytes.length),native,null,false,crc),/checksum mismatch/);
+  // A matching checksum continues to JPEG header validation.
+  for(const length of [8,9,10,11]) {
+    const raw = new TextEncoder().encode('123456789AB').subarray(0,length);
+    assert.throws(()=>scan(raw,native,null,false,length===9?0xcbf43926:crc32(raw)),/Invalid JPEG/);
+  }
 });

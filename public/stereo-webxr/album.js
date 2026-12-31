@@ -5,7 +5,7 @@ export { terminateWorkers as releaseZipWorkers };
 configure({
   maxWorkers: 1,
   terminateWorkerTimeout: -1,
-  workerURI: new URL('./vendor/zip-worker.js', import.meta.url).href,
+  // Use the local zip.js distribution's embedded worker.
   useWebWorkers: typeof Worker !== 'undefined',
 });
 
@@ -22,20 +22,55 @@ function validateEntry(e, size) {
       || e.offset + 30 + e.compressedSize > size || !e.uncompressedSize) return 'Invalid entry bounds';
 }
 
-// At entry only the JPEG header is needed. Store allows direct slicing.
-// For Deflate, stop the stream at the requested prefix. The ordinary read
-// still validates checksums and the complete entry before displaying it.
+// Coalesce the ZIP local header and the first JPEG bytes in one read.
+// For Deflate feed short compressed ranges until the requested prefix is
+// available. Reading the photo itself still checks the entire entry and CRC.
 async function zipPrefix(file, entry, length, signal) {
   signal.throwIfAborted();
-  if (entry.compressionMethod === 0) {
-    const local = new DataView(await file.slice(entry.offset,entry.offset+30).arrayBuffer());
-    if (local.getUint32(0,true) !== 0x04034b50 || local.getUint16(8,true) !== 0 ||
-        (local.getUint16(6,true) & 1) || entry.compressedSize !== entry.uncompressedSize)
-      throw Error('Invalid stored entry');
-    const start = entry.offset+30+local.getUint16(26,true)+local.getUint16(28,true);
-    if (start + entry.uncompressedSize > file.size) throw Error('Invalid ZIP bounds');
-    return file.slice(start,start+length).arrayBuffer();
+  const deflated = entry.compressionMethod === 8;
+  const first = await file.slice(entry.offset,entry.offset+30+512+
+    (deflated ? 8192 : Math.min(length,16384))).arrayBuffer();
+  const local = new DataView(first);
+  if (local.getUint32(0,true) !== 0x04034b50 || local.getUint16(8,true) !== entry.compressionMethod ||
+      (local.getUint16(6,true) & 1)) throw Error('Invalid ZIP entry');
+  const start = 30+local.getUint16(26,true)+local.getUint16(28,true);
+  const end = start+entry.compressedSize;
+  if (entry.offset+end > file.size) throw Error('Invalid ZIP bounds');
+  if (!deflated) {
+    if (entry.compressedSize !== entry.uncompressedSize) throw Error('Invalid stored entry');
+    if (start+length<=first.byteLength) return first.slice(start,start+length);
+    return file.slice(entry.offset+start,entry.offset+start+length).arrayBuffer();
   }
+  let inflate;
+  try { inflate = new DecompressionStream('deflate-raw'); }
+  catch { return libraryPrefix(entry,length,signal); }
+  let pos=start;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      signal.throwIfAborted();
+      if (pos>=end) { controller.close(); return; }
+      const next=Math.min(end,pos<first.byteLength ? first.byteLength : pos+16384);
+      const chunk=pos<first.byteLength ? new Uint8Array(first,pos,next-pos) :
+        new Uint8Array(await file.slice(entry.offset+pos,entry.offset+next).arrayBuffer());
+      pos=next;
+      controller.enqueue(chunk);
+    },
+  });
+  const reader=stream.pipeThrough(inflate,{signal}).getReader();
+  const bytes=new Uint8Array(length);
+  try {
+    for (let offset=0;offset<length;) {
+      const {value,done}=await reader.read();
+      if (done) throw Error('Truncated JPEG header');
+      const part=value.subarray(0,length-offset);
+      bytes.set(part,offset);
+      offset+=part.length;
+    }
+    return bytes.buffer;
+  } finally { await reader.cancel().catch(()=>{}); }
+}
+
+async function libraryPrefix(entry, length, signal) {
   const prefix = new Uint8Array(length);
   let used = 0;
   const done = Error('Header complete');
@@ -54,9 +89,9 @@ async function zipPrefix(file, entry, length, signal) {
   return prefix.buffer;
 }
 
-// zip.js validates local headers, offsets, output length and CRC. Enforce the
-// allocation budget independently, including against false directory sizes.
-async function extract(entry, signal, target) {
+// zip.js checks headers, bounds and size. The regular readers verify CRC here.
+// The decoder-only path verifies it in WASM immediately before decoding.
+async function extract(entry, signal, target, checkSignature = true) {
   signal?.throwIfAborted();
   let bytes = 0;
   const parts = [];
@@ -69,7 +104,7 @@ async function extract(entry, signal, target) {
       else parts.push(chunk);
     },
   });
-  await entry.getData(sink, { checkSignature: true, signal });
+  await entry.getData(sink, { checkSignature, signal });
   signal?.throwIfAborted();
   if (bytes !== entry.uncompressedSize) throw Error('Truncated ZIP entry');
   if (!target) return new Blob(parts, { type: 'image/jpeg' });
@@ -124,7 +159,12 @@ export class Album {
               id: id + '-' + ordinal, name, path, bytes: entry.uncompressedSize,
               prefix: (length, signal) => zipPrefix(file,entry,length,signal),
               readBlob: signal => extract(entry, signal),
-              readInto: (target, signal) => extract(entry, signal, target),
+              // Deflate already validates during inflation. Only Store
+              // benefits from moving the checksum into the JPEG worker.
+              crc: entry.compressionMethod === 0 ? entry.signature : undefined,
+              readInto: (target, signal, verifyInDecoder = false) =>
+                extract(entry, signal, target, !verifyInDecoder || entry.compressionMethod !== 0 ||
+                  !Number.isInteger(entry.signature)),
             });
             ordinal++;
           }

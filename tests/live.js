@@ -6,7 +6,7 @@ import { get } from 'node:https';
 const base = 'https://titusng.net/stereo-webxr';
 const mime = {
   '.html': 'text/html', '.js': /^(application|text)\/javascript$/, '.css':'text/css',
-  '.wasm':'application/wasm', '.svg':'image/svg+xml', '.txt':'text/plain',
+  '.bin':'application/octet-stream', '.wasm':'application/wasm', '.svg':'image/svg+xml', '.txt':'text/plain',
 };
 function request(url) {
   return new Promise((resolve,reject)=>{

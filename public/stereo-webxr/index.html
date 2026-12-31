@@ -4,8 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1418">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Stereo · Quest photo viewer</title>
+  <link rel="preload" href="./vendor/jpeg.wasm" as="fetch" crossorigin>
+  <link rel="preload" href="./vendor/inputs.bin" as="fetch" crossorigin>
+  <link rel="modulepreload" href="./vendor/decoder-source.js">
+  <link rel="modulepreload" href="./vendor/zip.js">
+  <link rel="modulepreload" href="./jpeg-core.js">
+  <link rel="modulepreload" href="./geometry.js">
+  <link rel="modulepreload" href="./gl.js">
+  <link rel="modulepreload" href="./inputs.js">
+  <link rel="modulepreload" href="./xr.js">
+  <link rel="modulepreload" href="./album.js">
+  <link rel="modulepreload" href="./decode.js">
   <link rel="icon" href="./mark.svg">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
@@ -26,11 +37,13 @@
         accept=".jpg,.jpeg,.zip,image/jpeg,application/zip,application/x-zip-compressed">
       <button class="link" id="all" disabled>Browse all file types</button>
       <p id="result" role="status"></p>
+      <small id="dimensions" role="status" hidden></small>
       <details hidden><summary></summary><ul></ul></details>
       <hr>
       <label class="memory"><input type="checkbox" id="lowMemory"> Lower memory · up to 2048 × 2048 per eye</label>
       <button id="enter" disabled>Enter VR <span aria-hidden="true">→</span></button>
       <p id="support" role="status">Checking VR support…</p>
+      <details hidden id="timing"><summary></summary><p></p></details>
     </section>
   </main>
   <footer>

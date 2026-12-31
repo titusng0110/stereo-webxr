@@ -1,11 +1,12 @@
 import { Playlist, releaseZipWorkers } from './album.js';
 import { capture, center, intersect, loadingIndicator, lookingAtPanel, panelButtons, panelPose, screenSize, stepDistance } from './geometry.js';
-import { PhotoDecoder, inspectAlbum, sessionPlan } from './decode.js';
+import { PhotoDecoder, inspectAlbum, sessionPlan, textureLimits } from './decode.js';
 import { beginUpload, createPhotoSlots, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
+import { inputVisuals } from './inputs.js';
 
 const hand = source => !!source.hand || source.profiles?.some(p => /^(generic-hand|oculus-hand|meta-hand)/.test(p));
 export const touch = source => source.targetRayMode === 'tracked-pointer' && !hand(source) &&
-  source.profiles.some(p => /^(meta-quest-touch-plus|meta-quest-touch-pro|oculus-touch(-v[23])?)$/.test(p));
+  source.profiles.some(p => /^(meta-quest-touch-plus(-v2)?|meta-quest-touch-pro|oculus-touch(-v[23])?)$/.test(p));
 const hint = 'Point and pinch or use the trigger  ·  A next  ·  B previous';
 
 export class Buttons {
@@ -31,13 +32,14 @@ const same = (a,b) => a.width === b.width && a.height === b.height;
 const format = s => s.width + '×' + s.height;
 const destroy = layer => { try { layer?.destroy(); } catch { /* already invalid on session end */ } };
 
-export async function run(session, gl, items, initial, onExit, report, lowMemory = false) {
+export async function run(session, gl, items, initial, onExit, report, lowMemory = false, timing = {}) {
   let space, binding, overlay, draw, anchor, controls, panelMatrix, current, candidate;
   let layer, plan, pool, front = -1, ready = false;
   const startup = new AbortController();
   const subs = [{viewport:{}},{viewport:{}}], portScratch = [{},{}], projectionSubs = [];
   let spinner, frameId, lastDimensions;
-  let dm = 38, lastActive = performance.now(), until = 0, message = '';
+  let inputs;
+  let dm = 39, lastActive = performance.now(), until = 0, message = '';
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
   const buttons = new Buttons();
   const targets = panelButtons(items.length);
@@ -55,11 +57,9 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     report(detail);
     notify(detail.length > 70 ? '…' + detail.slice(-69) : detail, 6000);
   }
-  const max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-  const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
   const decoder = new PhotoDecoder();
-  const limits = [Math.min(max,viewport[0]),Math.min(max,viewport[1])];
-  const list = new Playlist(items,initial,(item,signal)=>decoder.load(item,signal),failed,image=>{
+  const limits = textureLimits(gl);
+  const list = new Playlist(items,initial,(item,signal)=>decoder.load(item,signal,timing),failed,image=>{
     image.task = null;
     decoder.recycle(image);
   });
@@ -78,11 +78,19 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
 
   async function inspect() {
     try {
-      await inspectAlbum(items, startup.signal, (i,n) => {
-        if (i === 1 || i % 20 === 0) notify('Checking photos · ' + i + ' / ' + n, 60000);
-      });
+      timing.inspectStart=performance.now();
+      const plans=await timing.headers;
       startup.signal.throwIfAborted();
-      plan = sessionPlan(items,limits,lowMemory);
+      if (plans?.count===items.length && plans.hardware[0]===limits[0] && plans.hardware[1]===limits[1]) {
+        plan=lowMemory ? plans.low : plans.normal;
+      } else {
+        await inspectAlbum(items, startup.signal, (i,n) => {
+          if (i === 1 || i % 20 === 0) notify('Checking photos · ' + i + ' / ' + n, 60000);
+        });
+        startup.signal.throwIfAborted();
+        plan=sessionPlan(items,limits,lowMemory);
+      }
+      timing.scanned=performance.now();
     } catch (error) {
       if (!startup.signal.aborted) close('Album setup failed — '+error.message);
     }
@@ -115,6 +123,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     try {
       await decoder.prepare(plan,startup.signal);
       if (startup.signal.aborted) return;
+      timing.ready=performance.now();
       ready = true;
       notify(hint,5500);
       list.request();
@@ -127,7 +136,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     const image = list.pending;
     const back = front===0 ? 1 : 0;
     try {
-      image.task ??= beginUpload(gl,image,plan.capacity,pool.slots[back]);
+      image.task ??= beginUpload(gl,image,plan.capacity,pool.slots[back],!current);
       const pair = image.task.step();
       if (!pair) return;
       const { size, w, h, decoded } = image;
@@ -171,6 +180,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     layer.width = metrics.width;
     layer.height = metrics.height;
     current = candidate;
+    timing.shown ??= performance.now();
     front = image.back;
     candidate = null;
     list.committed = list.cursor;
@@ -231,14 +241,21 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     const sources = session.inputSources;
     const delta = buttons.poll(sources);
     if (delta && items.length > 1) request(delta);
-    let hit;
+    let hit, aimed;
     for (const source of sources) {
       const pinching = pinches.has(source);
       const point = pinching ? pinches.get(source) : pointer(frame,source);
-      if (!hit || (point?.button && (!hit.button || pinching))) hit = point;
+      if (!hit || (point?.button && (!hit.button || pinching))) {
+        hit = point;
+        aimed = source;
+      }
       if (pinching && hit?.button) break;
     }
     const now = performance.now();
+    if (inputs) {
+      try { inputs.update(frame,space,sources,now,aimed,hit,panelMatrix,pinches); }
+      catch (error) { disableModels(error); }
+    }
     if (hit || delta || lookingAtPanel(controls, pose.transform)) lastActive = now;
     // Acquire each projection view only once, before any app drawing.
     for (let i=0;i<pose.views.length;i++)
@@ -251,7 +268,16 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
       now < until ? 1 : Math.max(0, Math.min(1, 1 - (now-lastActive-2200)/900)), {
         dm, targets, cursor: list.cursor, total: items.length,
         message: now < until ? message : '',
-      }, loading ? spinner : null);
+      }, loading ? spinner : null, inputs);
+  }
+
+  function disableModels(error) {
+    inputs?.destroy();
+    inputs = null;
+    if (!startup.signal.aborted) {
+      console.warn('Input models unavailable',error.message);
+      notify('Models unavailable · Pointing still works');
+    }
   }
 
   function cleanup() {
@@ -268,6 +294,8 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     destroy(layer);
     destroy(overlay);
     current = candidate = overlay = layer = pool = plan = null;
+    inputs?.destroy();
+    inputs = null;
     draw?.destroy();
     draw = binding = null;
     onExit(list.cursor, reason);
@@ -287,6 +315,10 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
       render(frame);
       failures = 0;
     } catch (error) {
+      if (inputs && error.message.startsWith('Input ')) {
+        disableModels(error);
+        return;
+      }
       // A transient failure can occur before the first JPEG has decoded.
       if (++failures >= 3 || gl.isContextLost() || error.code === gl.OUT_OF_MEMORY)
         close('XR rendering failed — ' + error.message);
@@ -323,6 +355,11 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     listen(session,'selectend', ({inputSource}) => pinches.delete(inputSource));
     listen(session,'visibilitychange', resetInput);
     listen(session,'inputsourceschange', resetInput);
+    // Start concurrently. Missing assets must never prevent viewing photos.
+    inputVisuals(gl,startup.signal).then(models=>{
+      if (startup.signal.aborted) models.destroy();
+      else inputs = models;
+    }).catch(disableModels);
     inspect();
     frameId = session.requestAnimationFrame(loop);
   } catch (error) { close('Cannot start WebXR layers — ' + error.message); }

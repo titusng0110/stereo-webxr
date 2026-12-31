@@ -48,9 +48,9 @@ void main() {
   }
 }`;
 
-function program(gl) {
+export function program(gl, vs = vertex, fs = fragment) {
   const result = gl.createProgram();
-  for (const [type, src] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, src);
     gl.compileShader(shader);
@@ -133,10 +133,10 @@ export function createPhotoSlots(gl, capacity, mipmaps, count = 2) {
 // A large pair can be 192 MB before mipmaps. Limit how much gets submitted
 // in any one XR callback and keep the previous photo intact until both eyes
 // are complete. The caller owns the result only after step() returns a pair.
-export function beginUpload(gl, { pixels, size, policy }, capacity = size, spare = null) {
+export function beginUpload(gl, { pixels, size, policy }, capacity = size, spare = null, first = false) {
   const width = size.width / 2, height = size.height;
   const rowBytes = width * 4;
-  const batchRows = Math.max(1, Math.floor(8 * 1024 * 1024 / rowBytes));
+  const batchRows = Math.max(1, Math.floor((first ? 16 : 8) * 1024 * 1024 / rowBytes));
   let textures = spare?.textures ?? [], row = 0, eye = 0, mips = policy.mipmaps;
   const fixed = spare?.fixed;
   if (fixed) {
@@ -334,13 +334,29 @@ export function renderer(gl) {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
       new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
   }
-  let last;
+  let last, depth;
+  // Keep the original color-only XR attachment path for photos and UI.
+  // Prefer the projection swapchain's depth texture. If the runtime omits
+  // it, allocate one shared 16-bit depth buffer at the first projection frame.
+  function prepareDepth(subs) {
+    if (depth || subs[0].depthStencilTexture) return;
+    let width=0,height=0;
+    for (const s of subs) {
+      width=Math.max(width,s.colorTextureWidth || s.viewport.x+s.viewport.width);
+      height=Math.max(height,s.colorTextureHeight || s.viewport.y+s.viewport.height);
+    }
+    depth=gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,width,height);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,null);
+    check(gl,'Input depth setup');
+  }
   // Both eyes usually share a single swapchain target. Keep it bound for
   // both draws to avoid a second framebuffer transition on tiled GPUs.
   const verified = new Set();
   const insetPorts = [{},{}];
   const attach = target => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
-  function pass(subs, ports, textures, views, model, opacity, spinner, inset) {
+  function pass(subs, ports, textures, views, model, opacity, spinner, inset, inputs) {
     const label = views ? 'Controls' : 'Photo';
     const detailed = !verified.has(label);
     let target;
@@ -370,7 +386,7 @@ export function renderer(gl) {
           gl.clearColor(0,0,0,0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           if (detailed) check(gl, eye + ' clear');
-          if (!opacity && !spinner) continue;
+          if (!opacity && !spinner && !inputs?.visible) continue;
           gl.uniformMatrix4fv(uniform.projection, false, views[i].projectionMatrix);
           gl.uniformMatrix4fv(uniform.view, false, views[i].transform.inverse.matrix);
           gl.bindTexture(gl.TEXTURE_2D, ui);
@@ -385,6 +401,27 @@ export function renderer(gl) {
             gl.uniform2f(uniform.size, spinner.size, spinner.size);
             gl.uniformMatrix4fv(uniform.model, false, spinner.model);
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          }
+          if (inputs?.visible) {
+            try {
+              if (sub.depthStencilTexture)
+                gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,sub.depthStencilTexture,0);
+              else gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+              gl.enable(gl.DEPTH_TEST);
+              gl.clear(gl.DEPTH_BUFFER_BIT);
+              gl.enable(gl.BLEND);
+              gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+              inputs.draw(views[i]);
+              if (detailed) check(gl,'Input models');
+            } finally {
+              gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,null);
+              gl.colorMask(true,true,true,true);
+              gl.depthFunc(gl.LESS);
+              gl.disable(gl.DEPTH_TEST);
+              gl.disable(gl.BLEND);
+              gl.bindVertexArray(null);
+              gl.useProgram(shader);
+            }
           }
         } else {
           gl.bindTexture(gl.TEXTURE_2D, textures[i]);
@@ -401,7 +438,7 @@ export function renderer(gl) {
     const code = gl.getError();
     if (code) {
       verified.delete(label);
-      check(gl, label + ' pass', code);
+      check(gl, inputs?.visible ? 'Input overlay pass' : label + ' pass', code);
     }
     verified.add(label);
   }
@@ -416,6 +453,7 @@ export function renderer(gl) {
     throw error;
   }
   function destroy() {
+    if (depth) gl.deleteRenderbuffer(depth);
     gl.useProgram(null);
     gl.deleteProgram(shader);
     gl.deleteFramebuffer(fbo);
@@ -437,7 +475,8 @@ export function renderer(gl) {
       }
       pass(subs, inset ? insetPorts : ports, textures, null, null, 0, null, inset);
     },
-    controls(views, subs, model, hit, opacity, info, spinner) {
+    controls(views, subs, model, hit, opacity, info, spinner, inputs) {
+      if (inputs) prepareDepth(subs);
       // Pointer motion is shader-only. Navigation uploads the counter and at
       // most two changed tiles, using the existing controls texture.
       if (opacity && (!last || info.dm !== last.dm || info.cursor !== last.cursor ||
@@ -466,7 +505,7 @@ export function renderer(gl) {
       if (focus) gl.uniform4f(uniform.focusRect,focus.x,-focus.y,focus.width/2,focus.height/2);
       else gl.uniform4f(uniform.focusRect,2,2,0,0);
       gl.uniform2f(uniform.pointer, hit?.x ?? 2, -(hit?.y ?? 2));
-      pass(subs, null, null, views, model, opacity, spinner);
+      pass(subs, null, null, views, model, opacity, spinner, false, inputs);
     },
     destroy,
   };

@@ -1,3 +1,5 @@
+import { exerciseInputs } from "./inputs.js";
+import { installRuntime } from './entry.js';
 import { exerciseSession } from "./session.js";
 import { strict as assert } from 'node:assert';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -165,12 +167,13 @@ try {
     const canvas = document.createElement('canvas');
     canvas.width=1200;canvas.height=960;
     return [15,40,1000].map(total=>{
-      paintPanel(canvas.getContext('2d'),{dm:38,cursor:Math.min(16,total-1),targets:panelButtons(total),total});
+      paintPanel(canvas.getContext('2d'),{dm:39,cursor:Math.min(16,total-1),targets:panelButtons(total),total});
       return canvas.toDataURL().split(',')[1];
     });
   });
   for (const [i,n] of [15,40,1000].entries())
     await writeFile('test-results/panel-'+n+'.png',Buffer.from(panels[i],'base64'));
+  await writeFile("test-results/tracked-inputs.png",Buffer.from(await page.evaluate(exerciseInputs),"base64"));
   console.log("Simulated XR lifecycle", await page.evaluate(exerciseSession));
   if (process.env.QUEST_ALBUM) {
     await page.evaluate(()=>{
@@ -188,10 +191,43 @@ try {
     await page.locator('#large').evaluate(input=>input.remove());
   }
   if (process.env.STRESS) console.log('Navigation stress', await page.evaluate(exerciseSession,Number(process.env.STRESS)));
+  const entry=await browser.newPage();
+  const entryRequests=[];
+  entry.on('pageerror',e=>errors.push(e.message));
+  entry.on('request',r=>{
+    requests.push([r.method(),r.url()]);
+    if (/^https?:/.test(r.url())) entryRequests.push(r.url());
+  });
+  await entry.addInitScript(installRuntime);
+  let shown;
+  const firstPhoto=new Promise(resolve=>{shown=resolve;});
+  entry.on('console',msg=>{if(msg.text().includes('Original / decoded')) shown();});
+  await entry.goto(url);
+  await entry.getByText(/Ready for VR/).waitFor({timeout:10000});
+  for (const file of ['jpeg.wasm','inputs.bin','decoder-source.js','zip.js'])
+    assert.equal(entryRequests.filter(path=>path.endsWith('/vendor/'+file)).length,1,file);
+  const pageLoadCount=entryRequests.length;
+  await entry.context().setOffline(true);
+  await entry.locator('#media').setInputFiles([files[1]]);
+  await entry.locator('#enter').click({timeout:5000});
+  await Promise.race([firstPhoto,entry.waitForTimeout(8000)]);
+  assert.equal(await entry.evaluate(()=>window.entryDistance),-3.9);
+  await entry.evaluate(()=>window.finishEntry());
+  await entry.locator('#timing summary').click({timeout:3000});
+  const timings=await entry.locator('#timing').innerText();
+  assert.match(timings,/Remaining header checks/);
+  assert.doesNotMatch(timings,/NaN|undefined/);
+  console.log('Simulated entry',timings);
+  await entry.locator('#enter').click();
+  await entry.waitForTimeout(300);
+  await entry.evaluate(()=>window.finishEntry());
+  await entry.locator('#timing summary').waitFor({timeout:3000});
+  assert.deepEqual(entryRequests.slice(pageLoadCount),[],'Network work after page was ready');
+  console.log('Offline ZIP selection, entry and re-entry passed, no HTTP requests after ready');
   assert.deepEqual(errors,[]);
   for(const [method,request] of requests) {
     assert.equal(method,'GET');
-    assert.ok(request.startsWith(origin+'/stereo-webxr') && !request.includes('private-'),request);
+    assert.ok((request.startsWith(origin+'/stereo-webxr') || request.startsWith('blob:'+origin+'/')) && !request.includes('private-'),request);
   }
   console.log('Passed desktop and mobile, mixed selection, worker decode, WebGL pixel comparison,',requests.length,'local viewer GETs only');
 } finally { await browser.close(); }

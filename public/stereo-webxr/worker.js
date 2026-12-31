@@ -1,7 +1,7 @@
-import { createScratch } from './decode.js';
+import { createScratch } from './jpeg-core.js';
 
 let scan, recycled, limits;
-self.onmessage = ({ data: { input, module, plan, recycle } }) => {
+self.onmessage = ({ data: { input, module, plan, recycle, crc } }) => {
   if (recycle) { recycled = recycle; return; }
   try {
     if (plan) {
@@ -11,7 +11,7 @@ self.onmessage = ({ data: { input, module, plan, recycle } }) => {
       self.postMessage({ready:true,outputBytes:recycled.byteLength});
       return;
     }
-    const result = scan(input,limits,recycled);
+    const result = scan(input,limits,recycled,false,crc);
     recycled = null;
     result.input = input.buffer;
     self.postMessage(result,[result.pixels,input.buffer]);

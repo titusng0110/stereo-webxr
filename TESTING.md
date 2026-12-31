@@ -1,5 +1,35 @@
 # Stereo release verification
 
+## Tracked inputs, 3.9 m and startup performance
+
+All 21 HTTPS responses matched the local bytes and expected MIME types. The page-level Chrome test waited for readiness on the published site, went offline, selected a Deflate ZIP, entered and exited simulated VR twice and recorded zero additional HTTP requests. Offline use requires that the page stays open.
+
+All 30 Node tests passed. Real WebGL 2 with synthetic input poses verified both eye buffers, deformation, controller animation, tracking loss, fading and cleanup. Reviewed the skin-tone preview from `test-results/tracked-inputs.png`. The session tests checked 3.9 m at entry and re-entry, + to 4.1 m and − to 3.7 m. Local tests included both 31-photo memory modes, 100 mixed loads and eight large decodes. The final HTTPS run also passed 30 mixed loads. After exit, the tracked counts for textures, programs, framebuffers, vertex buffers, vertex arrays and depth buffers were zero.
+
+### Where startup time went
+
+Synthetic 150-entry archives used 733,489,914 bytes for Store and 687,430,296 bytes for Deflate. These are desktop Chrome stage medians across three runs, not headset measurements or total startup latency.
+
+| Measurement | Before | Final |
+| --- | ---: | ---: |
+| Store header scan, local | 39.7 ms | 8.9 ms |
+| Deflate header scan, local | 275.6 ms | 16.1 ms |
+| Store decoder worker setup, HTTPS | 361.7 ms | 2.0 ms |
+| Deflate decoder worker setup, HTTPS | 321.2 ms | 1.9 ms |
+| First 6000 × 3000 image upload batches | 10 | 6 |
+
+The HTTPS worker comparison isolates the change from network module imports at entry to code bundled at page load. Loading the page still costs network time. Header work begins after file selection. App timings show just the portion of the scan remaining at entry. In the final HTTPS test the median first-photo read and decode stages were 2.3 and 112.1 ms for Store, 19.5 and 109 ms for Deflate. The benchmark submits upload batches back to back. The headset spreads them across XR frames.
+
+The C/WASM A/B benchmark compared the previous WASM from `b582463` to this version using the same input and working limits. Median of four warm Node runs after one warm-up per module, with byte-for-byte identical output for both eyes in all three cases.
+
+| Packed JPEG | Target | Before | Final |
+| --- | --- | ---: | ---: |
+| 12000 × 4000 | Native | 167 ms | 152.5 ms |
+| 12000 × 4000 | 4096-wide | 390 ms | 278.5 ms |
+| 16000 × 6000 | 48 MP cap | 941 ms | 691 ms |
+
+The remaining physical checks are Quest frame timing, alignment of hands and controllers with the real devices, the XR runtime depth attachment, and first-photo latency using the user's actual ZIP. Expand **First photo** on the entry page after leaving VR.
+
 ## Hand input, album shortcuts and session-sized workspace
 
 All 27 Node tests passed. Coverage includes all 25 panel targets at four headings, jump partitions from empty to 10,000 photos, disabled cells, direct and Deflate header reads, handling a damaged JPEG without replacing the arena, mixed aspect ratios and independent 2048-pixel axis caps. All eight large-image runs passed using the locked WASM arena and preallocated output.
@@ -115,6 +145,6 @@ Chrome 159 on macOS passed the local Wrangler and live HTTPS runs. The test used
 Retest VR entry on a physical Quest after reloading the page. Start with the chart before evaluating image quality.
 
 1. Copy [eye-chart.jpg](tests/eye-chart.jpg) to the headset. Open the live viewer in Quest Browser. Add the chart both loose and in a ZIP. Cover one eye at a time. Left sees L, right sees R. Check upright arrows, round circles and every corner on both entries.
-2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Look 65° right. Try both controller rays and both hands. Confirm 3.8 → 4.0 → 3.8 m, Previous/Next, numbered jumps, disabled cells, one action per pinch and Exit VR. Check Lower memory and re-enter with the same album.
+2. Lean, turn, then recenter. The photo should stay fixed until one new capture. Look 65° right. Try both controller rays and both hands. Confirm 3.9 → 4.1 → 3.9 m, Previous/Next, numbered jumps, disabled cells, one action per pinch and Exit VR. Check Lower memory and re-enter with the same album.
 3. Test A/B wrap, holding a button, rapid changes, a broken entry, a new size, system exit during a load and re-entry. Check the headset's actual layer allocation, frame rate, memory pressure and fallback notices with high-resolution albums.
 4. Record Quest Browser version. Compare a plain multiple-file input's FileList length with the viewer's received and eligible counts. Try 100 + 1 + 100 loose files and a 1,000-photo ZIP. The automated tests do not establish a Quest picker limit.

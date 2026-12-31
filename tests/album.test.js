@@ -165,3 +165,45 @@ test('entry reads only header prefixes, caches metadata and leaves ZIP contents 
   assert.equal(sessionPlan(album.items,[4096,2048]).inputBytes,jpeg.size);
   await album.dispose();
 });
+
+test('large Deflate and Store album scans read bounded prefixes and preserve ZIP CRC',async()=>{
+  const {inspectAlbum}=await import('../public/stereo-webxr/decode.js');
+  const {crc32}=await import('node:zlib');
+  const jpeg = photo('noise.jpg',1200,601,true);
+  const raw = new Uint8Array(await jpeg.arrayBuffer());
+  // Add several legal comment segments that exceed the initial header read.
+  const extended=new File([raw.subarray(0,2),new Uint8Array([255,254,32,2]),
+    new Uint8Array(8192),raw.subarray(2)],'comments.jpg');
+  for(const level of [0,6]) {
+    const zip = await archive(['comments.jpg'],{level},extended);
+    const album = new Album();
+    await album.add([zip]);
+    const [item]=album.items;
+    const signal=new AbortController().signal;
+    await inspectAlbum(album.items,signal);
+    assert.equal(item.header.w,1200,item.header.error);
+    const target=new Uint8Array(item.bytes);
+    await item.readInto(target,signal,true);
+    if (!level) assert.equal(item.crc>>>0,crc32(target));
+    else assert.equal(item.crc,undefined);
+    await album.dispose();
+  }
+});
+
+test('selection computes both workspace sizes before entry and accounts for appended groups',async()=>{
+  const {inspectAlbum,albumPlans}=await import('../public/stereo-webxr/decode.js');
+  const album=new Album(),signal=new AbortController().signal;
+  await album.add([photo('wide.jpg',4400,20)]);
+  await inspectAlbum(album.items,signal);
+  const first=albumPlans(album.items,[8192,8192]);
+  assert.equal(first.normal.capacity.width,4400);
+  assert.equal(first.low.capacity.width,4096);
+  assert.equal(first.low.capacity.height,20);
+  album.items[0].prefix=()=>assert.fail('First batch read a second time');
+  await album.add([photo('tall.jpg',12,2500)]);
+  await inspectAlbum(album.items,signal);
+  const both=albumPlans(album.items,[8192,8192]);
+  assert.deepEqual(both.normal.capacity,{width:4400,height:2500});
+  assert.deepEqual(both.low.capacity,{width:4096,height:2048});
+  await album.dispose();
+});

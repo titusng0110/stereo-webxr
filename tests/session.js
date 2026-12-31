@@ -90,7 +90,7 @@ export async function exerciseSession(stressCount = 0) {
   let ray = aim(.113,.2);
   const frame = {
     getViewerPose:()=>head && {views, transform:head},
-    getPose:()=>({transform:ray}),
+    getPose:space=>({transform:space===source.gripSpace && space ? space : ray}),
   };
   const tick = () => {
     if (session.pending) { session.renderState=session.pending; session.pending=null; }
@@ -124,7 +124,7 @@ export async function exerciseSession(stressCount = 0) {
   if (stressCount) {
     const live = {}, peak = {};
     let allocations=0, warmAllocations=0, outputAllocs=0, wasmPeak=0, inputPeak=0;
-    for (const type of ['Texture','Program','Framebuffer']) {
+    for (const type of ['Texture','Program','Framebuffer','Buffer','VertexArray','Renderbuffer']) {
       const create = gl['create'+type].bind(gl), remove = gl['delete'+type].bind(gl);
       live[type] = peak[type] = 0;
       gl['create'+type] = (...args) => {
@@ -139,7 +139,7 @@ export async function exerciseSession(stressCount = 0) {
     window.Worker = class extends Worker {
       constructor(url, options) {
         super(url, options);
-        if (!String(url).endsWith('/worker.js')) return;
+        if (options?.name!=='stereo-jpeg') return;
         this.decoder = true;
         workers++;
         maxDecoders = Math.max(maxDecoders, ++decoderCount);
@@ -173,6 +173,7 @@ export async function exerciseSession(stressCount = 0) {
       check(album.items.length===31,'Expected a 31-entry ZIP');
       items.push(...album.items);
     } else for (let i=0;i<20;i++) items.push(i===19 ? mock(big,'big.jpg') : group[i%4]);
+    source.gripSpace=new XRRigidTransform({x:.2,y:-.3,z:-.4});
     source.gamepad.buttons[4]={pressed:false};
     head = identity;
     await start(0);
@@ -180,7 +181,8 @@ export async function exerciseSession(stressCount = 0) {
       if (i) next();
       await until(()=>delivered===i+1 && lastBuffer?.byteLength===0);
       tick(); tick();
-      check(live.Texture===7 && live.Program===1 && live.Framebuffer===1,
+      check(live.Texture===9 && live.Program===2 && live.Framebuffer===1 &&
+        live.Buffer===8 && live.VertexArray===4 && live.Renderbuffer===1,
         'Unexpected steady state at '+i+' '+JSON.stringify(live));
       check(decoderCount<=1 && creates-releases===1,'Worker or layer retained');
       check(allocations===warmAllocations && creates===1,'New GPU allocation while browsing');
@@ -212,7 +214,7 @@ export async function exerciseSession(stressCount = 0) {
     }
     window.Worker = Worker;
     check(decoderCount===0 && Object.values(live).every(n=>n===0) && releases===creates*2,'Resources left on exit');
-    check(peak.Texture<=8 && maxDecoders===1 && !errors.length,'Resource peak');
+    check(peak.Texture<=9 && maxDecoders===1 && !errors.length,'Resource peak');
     await album.dispose();
     return summary;
   }
@@ -253,11 +255,11 @@ export async function exerciseSession(stressCount = 0) {
   gl.deleteFramebuffer(fbo);
   check(panelUploads>=1 && gl.getError()===gl.NO_ERROR,'Panel upload and XR boundary recovery');
   const first = session.renderState.layers[0];
-  check(first.transform.position.z===-3.8,'Initial transform');
+  check(first.transform.position.z===-3.9,'Initial transform');
   head = new XRRigidTransform({x:1});
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
   tick();
-  check(first.transform.position.z===-4 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
+  check(first.transform.position.z===-4.1 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
   space.dispatchEvent(new Event('reset'));
   tick();
   check(first.transform.position.x===1,'Reset');
@@ -290,7 +292,7 @@ export async function exerciseSession(stressCount = 0) {
   shrink=false;
   tick();
   check(session.renderState.layers[0].viewPixelWidth===64,'Reentry');
-  check(session.renderState.layers[0].transform.position.z===-3.8,'Reentry distance');
+  check(session.renderState.layers[0].transform.position.z===-3.9,'Reentry distance');
   gl.canvas.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
   check(exit.reason.includes('context lost') && releases===4,'Context loss cleanup');
   exit=null;
@@ -338,7 +340,7 @@ export async function exerciseSession(stressCount = 0) {
   await navigate(right,.3285,-.091,39);
   check(reads.join(',')==='1,40,1,17,18,39','Duplicate or indirect loads');
   pinch(left,-.113,.20);
-  check(session.renderState.layers[0].transform.position.z===-3.6,'Pinch distance');
+  check(session.renderState.layers[0].transform.position.z===-3.7,'Pinch distance');
   pinch(right,0,-.205);
   check(exit?.i===38 && !exit.reason,'Pinch exit');
 

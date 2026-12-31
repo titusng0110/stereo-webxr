@@ -43,3 +43,6 @@ kbd+kbd { margin-left:-6px }
   footer { gap:12px; font-size:14px }
   footer span:last-child { margin:0; width:100% }
 }
+
+#timing { color:var(--muted); text-align:center }
+#timing p { margin-top:8px }

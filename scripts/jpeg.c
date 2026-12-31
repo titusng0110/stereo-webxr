@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <stdint.h>
+#include <string.h>
 #include "jpeglib.h"
 #include "jerror.h"
 #include "jmemsys.h"
@@ -17,6 +19,34 @@ static void warning(j_common_ptr c, int level) { if (level < 0) fail(1); }
 // resampling tables and the row ring all rewind together between images.
 static size_t base, cursor, end;
 static int locked;
+
+// ZIP CRC-32, four bytes at a time. WASM is little endian. The compressed
+// JPEG is already in the arena, so validation needs no extra transfer.
+static uint32_t crc_table[4][256];
+uint32_t zip_crc(const unsigned char *p, size_t n) {
+    if (!crc_table[0][1]) {
+        for (unsigned i=0; i<256; i++) {
+            uint32_t v=i;
+            for (int k=0; k<4; k++) {
+                for (int j=0; j<8; j++)
+                    v=(v>>1) ^ ((v&1) ? 0xedb88320u : 0);
+                crc_table[k][i]=v;
+            }
+        }
+    }
+    uint32_t crc=0xffffffffu;
+    while (n>=4) {
+        uint32_t word;
+        memcpy(&word,p,4);
+        crc ^= word;
+        crc=crc_table[3][crc&255] ^ crc_table[2][(crc>>8)&255] ^
+            crc_table[1][(crc>>16)&255] ^ crc_table[0][crc>>24];
+        n-=4;
+        p+=4;
+    }
+    while (n--) crc=crc_table[0][(crc ^ *p++)&255] ^ (crc>>8);
+    return ~crc;
+}
 static void *alloc(size_t bytes) {
     if (bytes > 536870912u - cursor) fail(2);
     size_t start = cursor;
@@ -110,12 +140,17 @@ void decode(unsigned char *data, int length, int sw, int sh, int w, int h) {
     int stride = h < STRIP ? h : STRIP;
     unsigned char *output = alloc(w*stride*4), *row = alloc(sw*3);
     int half = w/2;
+    const int eye_step = 4 * stride * half;
     if (sw == w && sh == h) {
         for (int y = 0; y < h; y++) {
             if (jpeg_read_scanlines(&c, &row, 1) != 1) fail(1);
-            for (int x = 0; x < w; x++) {
-                unsigned char *p = output + 4*((x/half*stride + y%STRIP)*half + x%half);
-                p[0] = row[3*x]; p[1] = row[3*x+1]; p[2] = row[3*x+2]; p[3] = 255;
+            // Advance within each eye without quotient/remainder per pixel.
+            const unsigned char *src = row;
+            for (int eye = 0; eye < 2; eye++) {
+                unsigned char *p = output + eye*eye_step + 4*(y%STRIP)*half;
+                for (int x = 0; x < half; x++, src+=3, p+=4) {
+                    p[0] = src[0]; p[1] = src[1]; p[2] = src[2]; p[3] = 255;
+                }
             }
             flush_strip(output, y, h);
         }
@@ -124,32 +159,45 @@ void decode(unsigned char *data, int length, int sw, int sh, int w, int h) {
         Span *xs = taps(sw/2, half, NULL), *ys = taps(sh, h, &rows);
         if ((double)rows*w*12 > 128*1024*1024) fail(2);
         float *ring = alloc(rows*w*3*sizeof(float));
+        float *sum = alloc(w*3*sizeof(float));
         int next = 0;
         for (int y = 0; y < h; y++) {
             Span v = ys[y];
             while (next < v.start + v.count) {
                 if (jpeg_read_scanlines(&c, &row, 1) != 1) fail(1);
                 float *dst = ring + (next++ % rows)*w*3;
-                for (int x = 0; x < w; x++) {
-                    Span u = xs[x%half];
-                    unsigned char *p = row + ((x/half)*(sw/2) + u.start)*3;
-                    float a=0,b=0,d=0;
-                    for (int i=0; i<u.count; i++,p+=3) {
+                for (int x = 0; x < half; x++) {
+                    Span u = xs[x];
+                    unsigned char *p = row + u.start*3;
+                    unsigned char *q = p + (sw/2)*3;
+                    float a=0,b=0,d=0, e=0,g=0,k=0;
+                    for (int i=0; i<u.count; i++,p+=3,q+=3) {
                         float f = u.weights[i];
                         a+=p[0]*f; b+=p[1]*f; d+=p[2]*f;
+                        e+=q[0]*f; g+=q[1]*f; k+=q[2]*f;
                     }
-                    *dst++=a; *dst++=b; *dst++=d;
+                    dst[0]=a; dst[1]=b; dst[2]=d;
+                    dst[half*3]=e; dst[half*3+1]=g; dst[half*3+2]=k;
+                    dst+=3;
                 }
             }
-            for (int x = 0; x < w; x++) {
-                float a=0,b=0,d=0;
-                for (int i=0; i<v.count; i++) {
-                    float *p = ring + (((v.start+i)%rows)*w + x)*3;
-                    float f = v.weights[i];
-                    a+=p[0]*f; b+=p[1]*f; d+=p[2]*f;
+            // Accumulate contiguous RGB spans for WASM SIMD. The order of
+            // taps for each channel stays identical to the scalar filter.
+            for (int i=0; i<v.count; i++) {
+                const float *restrict line = ring + ((v.start+i)%rows)*w*3;
+                const float f = v.weights[i];
+                if (i == 0) {
+                    for (int j=0; j<w*3; j++) sum[j] = line[j]*f;
+                } else {
+                    for (int j=0; j<w*3; j++) sum[j] += line[j]*f;
                 }
-                unsigned char *p = output + 4*((x/half*stride + y%STRIP)*half + x%half);
-                p[0]=pixel(a); p[1]=pixel(b); p[2]=pixel(d); p[3]=255;
+            }
+            const float *src = sum;
+            for (int eye = 0; eye < 2; eye++) {
+                unsigned char *p = output + eye*eye_step + 4*(y%STRIP)*half;
+                for (int x=0; x<half; x++,p+=4,src+=3) {
+                    p[0]=pixel(src[0]); p[1]=pixel(src[1]); p[2]=pixel(src[2]); p[3]=255;
+                }
             }
             flush_strip(output, y, h);
         }
