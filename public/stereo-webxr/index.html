@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1418">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Stereo · Quest photo viewer</title>
+  <link rel="icon" href="./mark.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header><img src="./mark.svg" width="38" height="32" alt="">Stereo <span>Quest 3</span></header>
+  <main>
+    <section>
+      <div class="landscape" aria-hidden="true"><i></i><i></i></div>
+      <h1>View your stereo<br>photos in VR</h1>
+      <p class="intro">Choose JPEGs or ZIP albums on this device.<br> Your photos stay in your browser.</p>
+    </section>
+    <section class="album" aria-label="Photo album">
+      <div class="summary"><h2>Album</h2><output id="count">0 photos</output></div>
+      <button id="add" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7V5q0-1 1-1h6l2 3h8q1 0 1 1v11q0 1-1 1H4q-1 0-1-1V7Z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Add SBS photos or ZIPs</button>
+      <small>Full SBS JPEG · left eye first</small>
+      <input hidden id="media" type="file" multiple aria-label="Add SBS photos or ZIPs"
+        accept=".jpg,.jpeg,.zip,image/jpeg,application/zip,application/x-zip-compressed">
+      <button class="link" id="all" disabled>Browse all file types</button>
+      <p id="result" role="status"></p>
+      <details hidden><summary></summary><ul></ul></details>
+      <hr>
+      <button id="enter" disabled>Enter VR <span aria-hidden="true">→</span></button>
+      <p id="support" role="status">Checking VR support…</p>
+    </section>
+  </main>
+  <footer>
+    <strong>In VR</strong>
+    <span><kbd>A</kbd> Next</span><span><kbd>B</kbd> Previous</span>
+    <span><kbd>−</kbd><kbd>+</kbd> Distance</span>
+    <span>Use the Quest menu to exit.</span>
+  </footer>
+</body>
+</html>

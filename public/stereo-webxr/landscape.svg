@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 116">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#255463"/><stop offset=".7" stop-color="#abefd1"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#8ddfcd"/><stop offset="1" stop-color="#297480"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h160v116H0z"/>
+  <circle cx="108" cy="44" r="19" fill="#ffe6ab"/>
+  <path fill="#63a7a1" d="m0 57 29-14 32 13 17-8 30 15 23-18 29-8v46H0"/>
+  <path fill="#337e81" d="m0 57 44-30 10 7 8-1 18 18 35 24H0"/>
+  <path fill="#c4f4e2" d="m21 43 23-16 10 7 8-1 12 12-14-7-4 3-12-9-7 8 1-5z"/>
+  <path fill="url(#water)" d="M0 72h160v44H0z"/>
+  <path fill="#15505b" d="m0 50 23 9 17 1 16 8 26 5H0m160-21-25 8-9 9-27 6h61"/>
+  <path stroke="#c9f9da" d="M82 78h34m-45 5h14m6 4h12m-34 4h10m22 9h6"/>
+  <path fill="#113140" d="M0 75q21 15 36 15l18 8 38 18H0m160-36-23 13-11 1-38 22h72"/>
+  <path fill="#0a252e" d="m15 97 7-13h-5l7-15h-4l8-20 8 20h-4l7 15h-5l7 13Zm19 9 7-14h-4l7-13h-4l7-19 7 19h-4l7 13h-4l7 14Z"/>
+</svg>
