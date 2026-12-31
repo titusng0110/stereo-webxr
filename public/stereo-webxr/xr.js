@@ -1,5 +1,5 @@
 import { Playlist, releaseZipWorkers } from './album.js';
-import { capture, center, intersect, loadingIndicator, lookingAtPanel, panelButtons, panelPose, screenSize, stepDistance } from './geometry.js';
+import { capture, createPanels, intersect, loadingIndicator, lookingAtPanel, photoCenter, positionPanels, screenSize, stepDistance } from './geometry.js';
 import { PhotoDecoder, inspectAlbum, sessionPlan, textureLimits } from './decode.js';
 import { beginUpload, createPhotoSlots, quadSubImage, renderer, viewports, xrBoundary } from './gl.js';
 import { inputVisuals } from './inputs.js';
@@ -33,7 +33,7 @@ const format = s => s.width + '×' + s.height;
 const destroy = layer => { try { layer?.destroy(); } catch { /* already invalid on session end */ } };
 
 export async function run(session, gl, items, initial, onExit, report, lowMemory = false, timing = {}) {
-  let space, binding, overlay, draw, anchor, controls, panelMatrix, current, candidate;
+  let space, binding, overlay, draw, anchor, current, candidate;
   let layer, plan, pool, front = -1, ready = false;
   const startup = new AbortController();
   const subs = [{viewport:{}},{viewport:{}}], portScratch = [{},{}], projectionSubs = [];
@@ -42,7 +42,10 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   let dm = 39, lastActive = performance.now(), until = 0, message = '';
   let ended = false, closing = false, reason = '', failures = 0, inactive = 0;
   const buttons = new Buttons();
-  const targets = panelButtons(items.length);
+  const panels = createPanels(items.length);
+  const photo = {};
+  const placeholder = screenSize(2,1);
+  let moved = true;
   const pinches = new Map();
   const afterXR = xrBoundary(gl);
   const events = new AbortController();
@@ -64,10 +67,15 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     decoder.recycle(image);
   });
   const active = target => session.renderState.layers?.includes(target);
-  const transform = () => new XRRigidTransform(center(anchor, dm/10), anchor.orientation);
-  function reposition() {
-    const { position, size } = loadingIndicator(anchor, dm/10);
-    spinner = { model: new XRRigidTransform(position, anchor.orientation).matrix, size, phase: 0 };
+  const transform = () => new XRRigidTransform(photo, anchor.orientation);
+  function updateWorld(eye) {
+    const {x,z} = photo;
+    photoCenter(anchor,eye,dm/10,photo);
+    if (!moved && x === photo.x && z === photo.z) return;
+    moved = false;
+    // The photo and spinner move together when the user exceeds the box.
+    const {position,size} = loadingIndicator(anchor,dm/10,photo);
+    spinner = {model:new XRRigidTransform(position,anchor.orientation).matrix,size,phase:0};
     if (layer) layer.transform = transform();
   }
   function request(delta) {
@@ -140,10 +148,11 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
       const pair = image.task.step();
       if (!pair) return;
       const { size, w, h, decoded } = image;
-      const metrics = screenSize(w,h);
+      const visible = screenSize(w,h);
+      const metrics = { ...visible };
       metrics.width *= plan.capacity.width / size.width;
       metrics.height *= plan.capacity.height / size.height;
-      candidate = { ...pair, size, metrics, w, h, decoded, back };
+      candidate = { ...pair, size, visible, metrics, w, h, decoded, back };
     } catch (error) {
       failed(error);
     }
@@ -195,7 +204,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
   function pointer(frame, source) {
     if (!anchor || source.targetRayMode !== 'tracked-pointer' || !(hand(source) || touch(source))) return null;
     const pose = frame.getPose(source.targetRaySpace, space);
-    return pose && intersect(controls, pose.transform, targets, dm);
+    return pose && intersect(panels, pose.transform, dm);
   }
   // A pinch can move the pointing ray. Remember its starting target, then
   // activate only on the browser's completed select, never a gamepad poll.
@@ -222,7 +231,7 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
       case 'nearer':
       case 'farther':
         dm = stepDistance(dm, button.action === 'nearer' ? -1 : 1);
-        reposition();
+        moved = true;
     }
   }
   function render(frame) {
@@ -234,13 +243,21 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     } else inactive = 0;
     if (!anchor) {
       anchor = capture(pose.transform);
-      controls = panelPose(anchor);
-      panelMatrix = new XRRigidTransform(controls.position, controls.orientation).matrix;
-      reposition();
+      moved = true;
     }
+    const eye = pose.transform.matrix;
+    updateWorld(eye);
     const sources = session.inputSources;
     const delta = buttons.poll(sources);
     if (delta && items.length > 1) request(delta);
+    // Acquire each projection view only once, before any app drawing.
+    for (let i=0;i<pose.views.length;i++)
+      projectionSubs[i] = binding.getViewSubImage(overlay,pose.views[i]);
+    afterXR('projection subimages');
+    present(frame);
+    // The visible photo can be much smaller than the reusable quad.
+    // Reposition only after a replacement has actually reached the screen.
+    positionPanels(panels,anchor,eye,photo,current?.visible ?? placeholder);
     let hit, aimed;
     for (const source of sources) {
       const pinching = pinches.has(source);
@@ -253,20 +270,15 @@ export async function run(session, gl, items, initial, onExit, report, lowMemory
     }
     const now = performance.now();
     if (inputs) {
-      try { inputs.update(frame,space,sources,now,aimed,hit,panelMatrix,pinches); }
+      try { inputs.update(frame,space,sources,now,aimed,hit,hit?.panel.matrix,pinches); }
       catch (error) { disableModels(error); }
     }
-    if (hit || delta || lookingAtPanel(controls, pose.transform)) lastActive = now;
-    // Acquire each projection view only once, before any app drawing.
-    for (let i=0;i<pose.views.length;i++)
-      projectionSubs[i] = binding.getViewSubImage(overlay,pose.views[i]);
-    afterXR('projection subimages');
-    present(frame);
+    if (hit || delta || lookingAtPanel(panels[0],pose.transform) || lookingAtPanel(panels[1],pose.transform)) lastActive = now;
     const loading = !ready || list.running || list.pending || candidate;
     spinner.phase = (now % 950) / 950;
-    draw.controls(pose.views, projectionSubs, panelMatrix, hit,
+    draw.controls(pose.views, projectionSubs, panels, hit,
       now < until ? 1 : Math.max(0, Math.min(1, 1 - (now-lastActive-2200)/900)), {
-        dm, targets, cursor: list.cursor, total: items.length,
+        dm, panels, cursor: list.cursor, total: items.length,
         message: now < until ? message : '',
       }, loading ? spinner : null, inputs);
   }

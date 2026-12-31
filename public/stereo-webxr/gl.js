@@ -1,4 +1,4 @@
-import { disabled, panel } from './geometry.js';
+import { disabled, navigation, settings } from './geometry.js';
 
 const vertex = `#version 300 es
 uniform bool overlay;
@@ -19,7 +19,7 @@ in highp vec2 uv;
 uniform sampler2D image;
 uniform bool overlay;
 uniform vec2 pointer, size, region;
-uniform vec4 focusRect;
+uniform vec4 focusRect, atlasRegion;
 uniform float opacity, phase;
 out vec4 color;
 void main() {
@@ -35,7 +35,7 @@ void main() {
     color = disk * mix(vec4(.024,.048,.061,.88), ink, ring);
     return;
   }
-  color = texture(image, overlay ? uv : uv * region);
+  color = texture(image, overlay ? atlasRegion.xy + uv * atlasRegion.zw : uv * region);
   if (overlay) {
     color.rgb *= color.a;
     color *= opacity;
@@ -273,14 +273,21 @@ export function viewports(left, right, requested, layer, scratch = [{},{}]) {
     ' · requested ' + requested?.width + '×' + requested?.height);
 }
 
-// Units in metres, with the origin at the center of the panel and +Y up.
+// One session texture, two independently placed rectangles. A small gutter
+// separates the two sets of texels when the GPU samples their borders.
 const density = 1500;
+const navHeight = Math.round(navigation.height*density);
+const sideTop = navHeight+4;
+export const atlasWidth = Math.round(navigation.width*density);
+export const atlasHeight = sideTop+Math.round(settings.height*density);
+const sideWidth = Math.round(settings.width*density);
+const sideLeft = (atlasWidth-sideWidth)/2;
 const selected = (button,cursor) => button.action === 'jump' && button.index <= cursor && cursor < button.end;
-export function paintPanel(ctx, { dm, targets, cursor, total, message }) {
-  const { width, height } = ctx.canvas;
-  ctx.clearRect(0, 0, width, height);
+
+export function paintPanel(ctx, { dm, panels, cursor, total, message }) {
+  ctx.clearRect(0,0,atlasWidth,atlasHeight);
   ctx.save();
-  ctx.translate(width/2, height/2);
+  ctx.translate(atlasWidth/2,navHeight/2);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const box = (x,y,w,h,r,fill) => {
@@ -295,27 +302,30 @@ export function paintPanel(ctx, { dm, targets, cursor, total, message }) {
     ctx.fillText(label,x*density,-y*density,max*density);
   };
   const mint = '#91efd1', white = '#f4fcfa', dark = '#092721';
-  box(0,0,.77,.524,.037,'#0b171df7');
-  for (const y of [.03,-.147]) box(0,y,.718,.0015,.0007,'#345056');
-  text((dm/10).toFixed(1) + ' m',0,panel.distanceY,'bold 52',white,.14);
-  text((cursor+1) + ' / ' + total,0,.146,'600 35','#c5dadb',.33);
-  for (const button of targets) {
-    const { action, label, x, y, width:w, height:h } = button;
-    const off = disabled(button,dm);
-    const jump = action === 'jump';
-    const active = selected(button,cursor);
-    const distance = action === 'nearer' || action === 'farther';
-    const accent = active || distance;
-    const fill = off ? '#19262c' : accent ? mint : jump ? '#263c46' :
-      action === 'exit' ? '#26363e' : '#20504c';
-    box(x,y,w,h,.011,fill);
-    const font = distance ? 'bold 70' : jump ? 'bold 37' : '600 36';
-    text(label,x,y,font,off ? '#65757a' : accent ? dark : white,w-.008);
-    if (active) box(x,y-.022,.021,.003,.0015,'#136454');
-  }
-  if (message) {
-    box(0,.293,.76,.044,.015,'#0b171df7');
-    text(message,0,.293,'500 27',white,.72);
+  for (const panel of panels) {
+    if (panel.across) ctx.translate(0,sideTop+(atlasHeight-sideTop)/2-navHeight/2);
+    box(0,0,panel.width,panel.height,.034,'#0b171df7');
+    if (panel.across) {
+      text((dm/10).toFixed(1)+' m',0,.055,'bold 58',white,.17);
+    } else {
+      text((cursor+1)+' / '+total,0,.117,'bold 42',white,.23);
+      if (message) text(message,0,.049,'500 29','#c5dadb',.83);
+      else box(0,.049,.834,.002,.001,'#345056');
+    }
+    for (const button of panel.buttons) {
+      const {action,label,x,y,width:w,height:h} = button;
+      const off = disabled(button,dm);
+      const jump = action === 'jump';
+      const active = selected(button,cursor);
+      const distance = action === 'nearer' || action === 'farther';
+      const accent = active || distance;
+      const fill = off ? '#19262c' : accent ? mint : jump ? '#263c46' :
+        action === 'exit' ? '#26363e' : '#20504c';
+      box(x,y,w,h,.013,fill);
+      const font = distance ? 'bold 80' : jump ? 'bold 44' : '600 45';
+      text(label,x,y,font,off ? '#65757a' : accent ? dark : white,w-.012);
+      if (active) box(x,y-.027,.025,.003,.0015,'#136454');
+    }
   }
   ctx.restore();
 }
@@ -324,11 +334,11 @@ export function paintPanel(ctx, { dm, targets, cursor, total, message }) {
 // behind after a pass, even when the runtime rejects an attachment.
 export function renderer(gl) {
   const shader = program(gl);
-  const uniform = Object.fromEntries(['overlay','projection','view','model','opacity','pointer','size','phase','region','focusRect']
+  const uniform = Object.fromEntries(['overlay','projection','view','model','opacity','pointer','size','phase','region','focusRect','atlasRegion']
     .map(key => [key, gl.getUniformLocation(shader, key)]));
   const fbo = gl.createFramebuffer();
   const ui = gl.createTexture();
-  const ctx = new OffscreenCanvas(panel.width*density, panel.height*density).getContext('2d', { willReadFrequently: true });
+  const ctx = new OffscreenCanvas(atlasWidth,atlasHeight).getContext('2d', { willReadFrequently: true });
   function updateRect(x,y,width,height) {
     const pixels = ctx.getImageData(x,y,width,height).data;
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
@@ -356,7 +366,7 @@ export function renderer(gl) {
   const verified = new Set();
   const insetPorts = [{},{}];
   const attach = target => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
-  function pass(subs, ports, textures, views, model, opacity, spinner, inset, inputs) {
+  function pass(subs, ports, textures, views, panels, opacity, spinner, inset, inputs, hit) {
     const label = views ? 'Controls' : 'Photo';
     const detailed = !verified.has(label);
     let target;
@@ -392,9 +402,20 @@ export function renderer(gl) {
           gl.bindTexture(gl.TEXTURE_2D, ui);
           if (opacity) {
             gl.uniform1f(uniform.phase, -1);
-            gl.uniform2f(uniform.size, panel.width, panel.height);
-            gl.uniformMatrix4fv(uniform.model, false, model);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            for (const panel of panels) {
+              const point = hit?.panel === panel ? hit : null;
+              const focus = point?.button;
+              if (focus) gl.uniform4f(uniform.focusRect,focus.x,-focus.y,focus.width/2,focus.height/2);
+              else gl.uniform4f(uniform.focusRect,2,2,0,0);
+              gl.uniform2f(uniform.pointer,point?.x ?? 2,-(point?.y ?? 2));
+              if (panel.across)
+                gl.uniform4f(uniform.atlasRegion,sideLeft/atlasWidth,sideTop/atlasHeight,
+                  sideWidth/atlasWidth,(atlasHeight-sideTop)/atlasHeight);
+              else gl.uniform4f(uniform.atlasRegion,0,0,1,navHeight/atlasHeight);
+              gl.uniform2f(uniform.size,panel.width,panel.height);
+              gl.uniformMatrix4fv(uniform.model,false,panel.matrix);
+              gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+            }
           }
           if (spinner) {
             gl.uniform1f(uniform.phase, spinner.phase);
@@ -475,7 +496,7 @@ export function renderer(gl) {
       }
       pass(subs, inset ? insetPorts : ports, textures, null, null, 0, null, inset);
     },
-    controls(views, subs, model, hit, opacity, info, spinner, inputs) {
+    controls(views, subs, panels, hit, opacity, info, spinner, inputs) {
       if (inputs) prepareDepth(subs);
       // Pointer motion is shader-only. Navigation uploads the counter and at
       // most two changed tiles, using the existing controls texture.
@@ -485,14 +506,14 @@ export function renderer(gl) {
         gl.bindTexture(gl.TEXTURE_2D, ui);
         if (!last) updateRect(0,0,ctx.canvas.width,ctx.canvas.height);
         else {
-          if (info.message !== last.message) updateRect(0,0,ctx.canvas.width,84);
-          if (info.dm !== last.dm) updateRect(360,120,480,120);
+          if (info.message !== last.message) updateRect(0,170,atlasWidth,52);
+          if (info.dm !== last.dm) updateRect(sideLeft,sideTop,sideWidth,180);
           if (info.cursor !== last.cursor) {
-            updateRect(340,236,520,50);
-            for (const b of info.targets) {
+            updateRect(491,56,368,78);
+            for (const b of panels[0].buttons) {
               if (selected(b,info.cursor) !== selected(b,last.cursor))
-                updateRect(Math.round(ctx.canvas.width/2 + b.x*density)-50,
-                  Math.round(ctx.canvas.height/2 - b.y*density)-50,100,100);
+                updateRect(Math.round(atlasWidth/2 + b.x*density)-59,
+                  Math.round(navHeight/2 - b.y*density)-59,118,118);
             }
           }
         }
@@ -501,11 +522,7 @@ export function renderer(gl) {
       }
       gl.uniform1i(uniform.overlay, 1);
       gl.uniform1f(uniform.opacity, opacity);
-      const focus = hit?.button;
-      if (focus) gl.uniform4f(uniform.focusRect,focus.x,-focus.y,focus.width/2,focus.height/2);
-      else gl.uniform4f(uniform.focusRect,2,2,0,0);
-      gl.uniform2f(uniform.pointer, hit?.x ?? 2, -(hit?.y ?? 2));
-      pass(subs, null, null, views, model, opacity, spinner, false, inputs);
+      pass(subs,null,null,views,panels,opacity,spinner,false,inputs,hit);
     },
     destroy,
   };

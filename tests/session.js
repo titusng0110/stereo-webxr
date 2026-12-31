@@ -12,7 +12,7 @@ export async function exerciseSession(stressCount = 0) {
   let panelUploads = 0, viewReads = 0, faults = 0;
   const upload = gl.texSubImage2D.bind(gl);
   gl.texSubImage2D = (...args) => {
-    if ([1200,480,520,100].includes(args[4])) {
+    if ([1350,630,368,118].includes(args[4])) {
       check(args[8] instanceof Uint8Array, 'Expected raw panel pixels');
       if (++panelUploads === 1 && !stressCount) {
         gl.enable(0xffff); // Fail the very first panel upload with 1280.
@@ -84,10 +84,18 @@ export async function exerciseSession(stressCount = 0) {
   projection[10] = .1;
   const views = [false,true].map(right=>({right, eye:right?'right':'left', projectionMatrix:projection,transform:{inverse:identity}}));
   let head = null;
-  const angle = 65 * Math.PI/180;
-  const rotation = {y:-Math.sin(angle/2), w:Math.cos(angle/2)};
-  const aim = (x,y,origin=0) => new XRRigidTransform({x:origin+x*Math.cos(angle),y,z:x*Math.sin(angle)},rotation);
-  let ray = aim(.113,.2);
+  // Independent reference rays for a square photo at the captured heading.
+  function aim(panel,x,y,d=3.9,origin=0) {
+    const side=panel==='side';
+    const angle=Math.atan2(1.25,d)+5*Math.PI/180+Math.atan2(side ? .21 : .18,1.2);
+    const s=Math.sin(angle), c=Math.cos(angle);
+    const dx=side?1.2*s+x*c:x,dy=side?y:-1.2*s+y*c,dz=side?-1.2*c+x*s:-1.2*c-y*s;
+    const length=Math.hypot(dx,dy,dz);
+    const ray=new XRRigidTransform({x:origin});
+    ray.matrix.set([-dx/length,-dy/length,-dz/length],8);
+    return ray;
+  }
+  let ray = aim('side',.14,.055);
   const frame = {
     getViewerPose:()=>head && {views, transform:head},
     getPose:space=>({transform:space===source.gripSpace && space ? space : ray}),
@@ -234,13 +242,17 @@ export async function exerciseSession(stressCount = 0) {
     session.renderState.layers.at(-1).colorTexture, 0);
   for (const offset of [0,256]) {
     const rgba = new Uint8Array(4);
-    // Orthographic test projection puts the right panel at (232,128).
-    gl.readPixels(offset+232,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    // Orthographic test projection of the right and bottom panels.
+    gl.readPixels(offset+211,135,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing panel pixels');
-    gl.readPixels(offset+232,102,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(offset+211,121,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>200,'Missing Exit VR button');
-    gl.readPixels(offset+128,28,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
-    check(rgba[3]===0,'Old panel position still blocked');
+    gl.readPixels(offset+128,48,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]>200,'Missing navigation panel');
+    gl.readPixels(offset+128,80,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]===0,'Gap above navigation panel is blocked');
+    gl.readPixels(offset+180,128,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    check(rgba[3]===0,'Gap left of settings panel is blocked');
     gl.readPixels(offset+128,147,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
     check(rgba[3]>190,'Missing loading spinner above center');
     gl.readPixels(offset+12,12,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
@@ -260,6 +272,11 @@ export async function exerciseSession(stressCount = 0) {
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
   tick();
   check(first.transform.position.z===-4.1 && first.transform.position.x===0 && creates===1 && uploads===2,'Distance reused layer');
+  head = new XRRigidTransform({x:1.6,z:-1.4});
+  tick();
+  check(Math.abs(first.transform.position.x-.6)<1e-5 && Math.abs(first.transform.position.z+4.5)<1e-5,
+    'Translation did not stop at box boundary');
+  head = new XRRigidTransform({x:1});
   space.dispatchEvent(new Event('reset'));
   tick();
   check(first.transform.position.x===1,'Reset');
@@ -279,7 +296,7 @@ export async function exerciseSession(stressCount = 0) {
   check(session.renderState.layers[0]===first && creates===1 && releases===0,'Fixed layer reuse');
   next();
   check(stale && !stale.signal.aborted,'Started pending load');
-  ray = aim(0,-.205,1);
+  ray = aim('side',0,-.055,4.1,1);
   tick();
   session.dispatchEvent(Object.assign(new Event('select'),{inputSource:source,frame}));
   check(exit?.reason==='','Exit VR did not return to the album');
@@ -297,7 +314,7 @@ export async function exerciseSession(stressCount = 0) {
   check(exit.reason.includes('context lost') && releases===4,'Context loss cleanup');
   exit=null;
   await start(4);
-  faults=6; // Panel + spinner each frame.
+  faults=9; // Two panels + spinner each frame.
   tick(); tick(); tick();
   check(exit?.reason.includes('Controls left draw — INVALID_ENUM (1280)'),'Persistent GL errors must remain visible');
   stale.resolve(blob);
@@ -310,13 +327,13 @@ export async function exerciseSession(stressCount = 0) {
   const left = {hand:{},handedness:'left',targetRayMode:'tracked-pointer',profiles:['generic-hand-select']};
   const right = {...left,handedness:'right',gamepad:{buttons:[{pressed:false}]}};
   const fire = (name,inputSource) => session.dispatchEvent(Object.assign(new Event(name),{inputSource,frame}));
-  function pinch(hand,x,y) {
-    ray=aim(x,y);
+  function pinch(hand,x,y,panel='nav',distance=3.9) {
+    ray=aim(panel,x,y,distance);
     fire('selectstart',hand);
     const count=reads.length;
     for(let i=0;i<4;i++) tick();
     check(reads.length===count,'Held pinch repeated');
-    ray=aim(0,-.205); // Release drift must not hit Exit VR.
+    ray=aim('side',0,-.055); // Release drift must not hit Exit VR.
     fire('select',hand);
     fire('selectend',hand);
   }
@@ -333,15 +350,16 @@ export async function exerciseSession(stressCount = 0) {
   await start(0);
   await until(()=>uploads===before+2);
   right.gamepad.buttons[4]={pressed:true};
-  await navigate(left,-.115,.087,40);
-  await navigate(right,.115,.087,1);
-  await navigate(right,.2555,-.018,17);
-  await navigate(left,.115,.087,18);
-  await navigate(right,.3285,-.091,39);
+  await navigate(left,-.273,.117,40);
+  await navigate(right,.273,.117,1);
+  await navigate(right,.2975,-.016,17);
+  await navigate(left,.273,.117,18);
+  await navigate(right,.3825,-.106,39);
   check(reads.join(',')==='1,40,1,17,18,39','Duplicate or indirect loads');
-  pinch(left,-.113,.20);
+  pinch(left,-.14,.055,'side');
+  tick();
   check(session.renderState.layers[0].transform.position.z===-3.7,'Pinch distance');
-  pinch(right,0,-.205);
+  pinch(right,0,-.055,'side',3.7);
   check(exit?.i===38 && !exit.reason,'Pinch exit');
 
   exit=null;
@@ -349,14 +367,14 @@ export async function exerciseSession(stressCount = 0) {
   await start(0);
   await until(()=>uploads===before+14);
   const loaded=reads.length;
-  pinch(left,.3285,-.091);
+  pinch(left,.3825,-.106);
   check(reads.length===loaded && !exit,'Disabled tile selected');
   session.inputSources=[source];
-  ray=aim(-.0365,-.091);
+  ray=aim('nav',-.0425,-.106);
   fire('select',source);
   await until(()=>uploads===before+16);
   check(reads.at(-1)===15,'Controller jump');
-  ray=aim(.115,.087);
+  ray=aim('nav',.273,.117);
   fire('select',source);
   await until(()=>uploads===before+18);
   check(reads.at(-1)===1,'Controller wrap');

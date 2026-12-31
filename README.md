@@ -10,7 +10,7 @@ Built for **Meta Quest 3** with Quest Browser, WebGL 2, WebXR Layers, WebAssembl
 
 1. Open the [viewer](https://titusng.net/stereo-webxr/) over HTTPS in Quest Browser. Select **Add SBS photos or ZIPs**. If the picker hides ZIPs, choose **Browse all file types**. Further selections append to the album.
 2. Face the direction where you want the photo to appear. Leave **Lower memory** unchecked for full detail, or check it to cap the workspace at 2048 × 2048 pixels per eye. Choose **Enter VR**.
-3. Look **65° to your right** at eye level. Point a controller and pull the trigger, or point with a tracked hand and pinch your thumb and index finger.
+3. Look **below the photo** to browse or **to its right** for distance and Exit VR. Point a controller and pull the trigger, or point with a tracked hand and pinch your thumb and index finger.
 4. Select **Exit VR** or use the Quest menu to leave. Your album and cursor survive exit. Re-entering applies the current memory setting. Reloading the page clears the album.
 
 If you want to check eye order, save the [test chart](tests/eye-chart.jpg) to the headset and open it in the viewer. Cover one eye at a time. The left eye should see a mint **L** and the right an orange **R**. In each eye the arrow points up, the circle stays round and all four corner numbers are visible.
@@ -19,7 +19,7 @@ If you want to check eye order, save the [test chart](tests/eye-chart.jpg) to th
 
 <table>
 <tr>
-<td width="56%"><img src="docs/controls.png" alt="VR panel at 3.9 m, showing photo 17 of 40 with the 17 shortcut highlighted"></td>
+<td width="56%"><img src="docs/controls.png" alt="Simulated view of the stereo test chart at 3.9 m with navigation below and distance controls to the right"></td>
 <td width="44%"><img src="docs/tracked-inputs.png" alt="Virtual hands and Touch Plus controllers rendered using simulated tracking poses"></td>
 </tr>
 </table>
@@ -29,12 +29,16 @@ If you want to check eye order, save the [test chart](tests/eye-chart.jpg) to th
 | Move the screen | **−** brings the photo closer. **+** moves it farther away. Each session starts at **3.9 m**, with 0.2 m steps and limits of 1–8 m. The distance carries across photos. |
 | Browse one at a time | **Next** or right-controller **A** advances. **Previous** or **B** goes back. Both wrap. Holding a button advances once. |
 | Jump through an album | Select a numbered square. The counter shows the exact photo and the mint square marks its group. No intermediate photos are decoded. |
-| Recenter | Use the Quest system action. The next valid head pose establishes a fresh anchor for the photo and panel. |
+| Recenter | Use the Quest system action. The next valid head pose establishes the new center and heading of the 2 × 2 m viewing area. |
 | Return to file selection | Choose **Exit VR**. To reduce memory use for the same album, check **Lower memory** and enter again. |
 
 The 20 squares run left to right in two rows of ten. A 15-photo album has 15 active squares and five disabled ones. A 40-photo album has shortcuts 1, 3, 5, …, 39. To reach 18, jump to 17 and choose Next. For more than 20 photos, the number on zero-based slot `i` is `1 + floor(i × total / 20)`. This keeps every shortcut useful even when the album size is not divisible by 20.
 
-The panel faces you from 0.9 m away. It fades when idle and returns when you look or point toward it. The headset supplies joint, grip and pointing poses through WebXR. Virtual hands and controllers fade after three seconds of inactivity. The aiming ray appears over the panel. The model and pointer use separate poses so a natural grip can still point accurately. If model loading fails, the pointer remains usable. The viewer does not request passthrough or camera access.
+Both panels face you. Their centers stay **1.2 m from the midpoint between your eyes**. The navigation panel starts **5° below** the bottom of the visible photo. The distance panel starts **5° to the right** of its right edge. Gaps are measured between corresponding edge midpoints. Your position, the photo aspect ratio and the distance setting determine where they appear. Turning your head alone leaves them in place. The panels fade when idle and return when you look or point toward them.
+
+Virtual translation is limited to a **2 × 2 m horizontal square** aligned with your initial heading. You can move 1 m left, right, forward or back from the anchor, with at least 10 cm of clearance in front of the photo plane. Beyond these limits, the image follows only the excess translation. Eye height and head rotation remain unrestricted. This limits the virtual view only. Use the Quest boundary for your physical space.
+
+The headset supplies joint, grip and pointing poses through WebXR. Virtual hands and controllers fade after three seconds of inactivity. The aiming ray appears over the panel. The model and pointer use separate poses so a natural grip can still point accurately. If model loading fails, the pointer remains usable. The viewer does not request passthrough or camera access.
 
 ## Input contract
 
@@ -67,7 +71,7 @@ The first valid pose supplies position and horizontal heading. Near a vertical g
 
 ### Keep the photograph in front and the controls out of the way
 
-The photo occupies a dynamic `stereo-left-right` quad. A transparent projection layer carries the controls, loading indicator and tracked input models. The panel stays to the side, independent of photo distance. One set of rectangles drives both drawing and hit testing. A pinch locks its starting target and activates once on a completed WebXR select, so small movements during release do not select another button.
+The photo occupies a dynamic `stereo-left-right` quad. A transparent projection layer carries the controls, loading indicator and tracked input models. The two panels share one texture. Each frame uses the visible image dimensions, excluding scratchpad margins, to position the panels. The angle to each center includes the panel’s angular half-size so that the nearest edge keeps the 5° gap. The same transforms drive drawing, ray hits and pointer beams. A pinch locks its starting target and activates once on a completed WebXR select, so small movements during release do not select another button.
 
 The viewer snapshots each eye's viewport immediately. It respects valid adjacent eye rectangles. When a shared attachment reports duplicate or empty rectangles, verified packed dimensions can recover the two halves. Each eye samples its own complete texture exactly once. An ambiguous layout produces a diagnostic. Drawing one eye must never clear the other.
 

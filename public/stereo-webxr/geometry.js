@@ -45,30 +45,41 @@ export function center({ position, fx, fz }, distance, drop = 0) {
   return { x: position.x + distance * fx, y: position.y - drop, z: position.z + distance * fz };
 }
 
-export const panel = { width: .80, height: .64, distanceY: .20 };
+// Dimensions in metres, measured to the visible panel edges. The two
+// rectangles share one texture atlas but have independent 3D transforms.
+export const navigation = { width: .90, height: .36 };
+export const settings = { width: .42, height: .24 };
+export const panelRadius = 1.2;
+export const panelGap = 5 * Math.PI / 180;
 
-// Geometry in panel-local metres. The same rectangles drive paint and picks.
-export function panelButtons(total) {
-  const buttons = [];
-  function add(action, label, x, y, width, height, disabled = false) {
-    const button = { action, label, x, y, width, height, disabled };
-    buttons.push(button);
+function makePanel(shape, across) {
+  const half = (across ? shape.width : shape.height)/2;
+  const angle = panelGap + Math.atan2(half,panelRadius);
+  return { ...shape, across, buttons:[], matrix:new Float32Array(16),
+    cosine:Math.cos(angle), sine:Math.sin(angle) };
+}
+
+export function createPanels(total) {
+  const nav=makePanel(navigation,false), side=makePanel(settings,true);
+  function add(owner,action,label,x,y,width,height,disabled=false) {
+    const button={action,label,x,y,width,height,disabled};
+    owner.buttons.push(button);
     return button;
   }
-  add('nearer', '−', -.113, panel.distanceY, .072, .072);
-  add('farther', '+', .113, panel.distanceY, .072, .072);
-  add('previous', '‹  Previous', -.115, .087, .21, .065, total < 2);
-  add('next', 'Next  ›', .115, .087, .21, .065, total < 2);
-  const start = i => Math.floor(i * Math.max(20, total) / 20);
-  for (let i = 0; i < 20; i++) {
-    const index = start(i);
-    const button = add('jump', index < total ? String(index + 1) : '',
-      (i % 10 - 4.5) * .073, i < 10 ? -.018 : -.091, .062, .062, index >= total);
-    button.index = index;
-    button.end = Math.min(start(i+1), total);
+  add(nav,'previous','‹  Previous',-.273,.117,.274,.08,total<2);
+  add(nav,'next','Next  ›',.273,.117,.274,.08,total<2);
+  const start = i => Math.floor(i * Math.max(20,total) / 20);
+  for (let i=0;i<20;i++) {
+    const index=start(i);
+    const button=add(nav,'jump',index<total ? String(index+1) : '',
+      (i%10-4.5)*.085, i<10 ? -.016 : -.106, .074,.074,index>=total);
+    button.index=index;
+    button.end=Math.min(start(i+1),total);
   }
-  add('exit', 'Exit VR', 0, -.205, .16, .06);
-  return buttons;
+  add(side,'nearer','−',-.14,.055,.086,.086);
+  add(side,'farther','+',.14,.055,.086,.086);
+  add(side,'exit','Exit VR',0,-.055,.202,.076);
+  return [nav,side];
 }
 
 export function disabled(button, dm) {
@@ -76,40 +87,92 @@ export function disabled(button, dm) {
     (button.action === 'farther' && dm === 80);
 }
 
-// Rotate about the captured eye position. The panel faces the viewer and
-// stays fixed in the room until recentering, independently of the photo.
-export function panelPose(anchor) {
-  const yaw = Math.atan2(-anchor.fx, -anchor.fz) - 65 * Math.PI / 180;
-  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-  return {
-    position: center({ position: anchor.position, fx, fz }, .9),
-    fx, fz,
-    orientation: { x: 0, y: Math.sin(yaw/2), z: 0, w: Math.cos(yaw/2) },
-  };
+// XR owns the physical cameras. Shift the virtual world only by the part
+// of the horizontal movement outside the 2 m square. The box axes follow
+// the captured heading, never the direction the user turns to look.
+export function photoCenter(anchor, eye, distance, out = {}) {
+  const {fx,fz,position:p}=anchor;
+  const dx=eye[12]-p.x, dz=eye[14]-p.z;
+  const right=-fz*dx+fx*dz, forward=fx*dx+fz*dz;
+  const excessRight=right-Math.max(-1,Math.min(1,right));
+  // At the nearest distance keep the eye in front of the photo plane.
+  const excessForward=forward-Math.max(-1,Math.min(1,distance-.1,forward));
+  out.x=p.x-fz*excessRight+fx*(distance+excessForward);
+  out.y=p.y;
+  out.z=p.z+fx*excessRight+fz*(distance+excessForward);
+  return out;
 }
 
-export function lookingAtPanel({ position: p }, { matrix: m }) {
-  const x = p.x - m[12], y = p.y - m[13], z = p.z - m[14];
-  return -(x*m[8] + y*m[9] + z*m[10]) > .96 * Math.hypot(x,y,z);
+// Aim at the midpoint of a visible picture edge. Rotate that direction
+// outwards within the plane perpendicular to the projected edge. The extra
+// half-panel angle makes the *near edge*, rather than its center, 5° away.
+// The matrix columns are the local right, up, normal and center in XR space.
+export function positionPanels(panels, anchor, eye, photo, visible) {
+  const {fx,fz}=anchor;
+  const dx=photo.x-eye[12], dy=photo.y-eye[13], dz=photo.z-eye[14];
+  const depth=dx*fx+dz*fz;
+  for (const {across, matrix:m, cosine:c, sine:s} of panels) {
+    const ox=across ? -fz : 0, oy=across ? 0 : -1, oz=across ? fx : 0;
+    const half=(across ? visible.width : visible.height)/2;
+    const ex=dx+ox*half, ey=dy+oy*half, ez=dz+oz*half;
+    const el=Math.hypot(ex,ey,ez);
+    const along=ex*ox+ey*oy+ez*oz;
+    const nl=Math.hypot(depth,along);
+    // Unit outward normal of the plane through the eye and this image edge.
+    const nx=(depth*ox-along*fx)/nl, ny=depth*oy/nl, nz=(depth*oz-along*fz)/nl;
+    m[8]=-(c*ex/el+s*nx);
+    m[9]=-(c*ey/el+s*ny);
+    m[10]=-(c*ez/el+s*nz);
+    const tx=c*nx-s*ex/el, ty=c*ny-s*ey/el, tz=c*nz-s*ez/el;
+    if (across) {
+      m[0]=tx; m[1]=ty; m[2]=tz;
+      m[4]=m[9]*tz-m[10]*ty; m[5]=m[10]*tx-m[8]*tz; m[6]=m[8]*ty-m[9]*tx;
+    } else {
+      m[4]=-tx; m[5]=-ty; m[6]=-tz;
+      m[0]=m[9]*tz-m[10]*ty; m[1]=m[10]*tx-m[8]*tz; m[2]=m[8]*ty-m[9]*tx;
+    }
+    m[12]=eye[12]-panelRadius*m[8];
+    m[13]=eye[13]-panelRadius*m[9];
+    m[14]=eye[14]-panelRadius*m[10];
+    m[15]=1;
+  }
+}
+
+export function lookingAtPanel({matrix:p}, {matrix:m}) {
+  return p[8]*m[8]+p[9]*m[9]+p[10]*m[10] > .96;
 }
 
 // Stay just in front of the photo with a constant apparent size at 1–8 m.
-export function loadingIndicator(anchor, distance) {
-  const depth = distance * .98;
-  return { position: center(anchor, depth, -.04 * depth), size: .072 * depth };
+export function loadingIndicator(anchor, distance, photo = center(anchor,distance)) {
+  const offset = distance * .02;
+  const depth = distance - offset;
+  const position = {
+    x: photo.x - anchor.fx * offset,
+    y: photo.y + .04 * depth,
+    z: photo.z - anchor.fz * offset,
+  };
+  return { position, size: .072 * depth };
 }
 
-export function intersect({ position: p, fx, fz }, { matrix: m }, buttons, dm) {
-  const forward = -fx*m[8] - fz*m[10];
-  if (forward < 1e-5) return null;
-  const t = ((p.x-m[12])*fx + (p.z-m[14])*fz) / forward;
-  if (t <= 0) return null;
-  const x = -(m[12]-p.x-t*m[8])*fz + (m[14]-p.z-t*m[10])*fx;
-  const y = m[13]-p.y-t*m[9];
-  if (Math.abs(x) > panel.width/2 || Math.abs(y) > panel.height/2) return null;
-  for (const button of buttons) {
-    if (Math.abs(x-button.x) <= button.width/2 && Math.abs(y-button.y) <= button.height/2)
-      return { x, y, button: disabled(button,dm) ? null : button };
+export function intersect(panels, {matrix:m}, dm) {
+  let hit=null;
+  for (const panel of panels) {
+    const p=panel.matrix;
+    const facing=m[8]*p[8]+m[9]*p[9]+m[10]*p[10];
+    if (facing<1e-5) continue;
+    const dx=m[12]-p[12], dy=m[13]-p[13], dz=m[14]-p[14];
+    const t=(dx*p[8]+dy*p[9]+dz*p[10])/facing;
+    if (t<=0 || (hit && t>=hit.t)) continue;
+    const a=dx-t*m[8], b=dy-t*m[9], c=dz-t*m[10];
+    const x=a*p[0]+b*p[1]+c*p[2], y=a*p[4]+b*p[5]+c*p[6];
+    if (Math.abs(x)>panel.width/2 || Math.abs(y)>panel.height/2) continue;
+    hit={panel,x,y,t,button:null};
+    for (const button of panel.buttons) {
+      if (Math.abs(x-button.x)<=button.width/2 && Math.abs(y-button.y)<=button.height/2) {
+        if (!disabled(button,dm)) hit.button=button;
+        break;
+      }
+    }
   }
-  return { x, y, button: null };
+  return hit;
 }

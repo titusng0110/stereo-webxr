@@ -3,7 +3,7 @@
 export async function exerciseInputs() {
   const {inputVisuals,multiply}=await import('./inputs.js');
   const {renderer}=await import('./gl.js');
-  const {panelButtons}=await import('./geometry.js');
+  const {createPanels}=await import('./geometry.js');
   const check=(v,m)=>{if(!v)throw Error(m);};
   const bytes=await (await fetch('./vendor/inputs.bin')).arrayBuffer();
   const size=new DataView(bytes).getUint32(0,true), start=Math.ceil(size/4)*4+4;
@@ -69,7 +69,7 @@ export async function exerciseInputs() {
     const aimed=active?sources[0]:null;
     const hit=active?{x:0,y:.10}:null;
     inputs.update(frame,{},sources,time,aimed,hit,panel,new Set([aimed]));
-    draw.controls(views,subs,panel,hit,0,{targets:panelButtons(1)},null,inputs);
+    draw.controls(views,subs,createPanels(1),hit,0,{},null,inputs);
     const pixels=new Uint8Array(2*w*h*4);
     gl.bindFramebuffer(gl.FRAMEBUFFER,out);
     gl.readPixels(0,0,w*2,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);

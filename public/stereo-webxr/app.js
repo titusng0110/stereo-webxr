@@ -109,7 +109,7 @@ enter.onclick = async () => {
       requiredFeatures: ['layers'], optionalFeatures: ['local-floor', 'hand-tracking'],
     });
     timing.session=performance.now();
-    support.textContent = 'In VR · Look 65° right. Point and pinch or use the trigger.';
+    support.textContent = 'In VR · Look below the photo to browse, or right for distance and exit.';
     await run(session, gl, album.items, cursor, (index, reason) => {
       cursor = index;
       busy = false;

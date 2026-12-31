@@ -1,3 +1,4 @@
+import { layoutPreview } from "./layout.js";
 import { exerciseInputs } from "./inputs.js";
 import { installRuntime } from './entry.js';
 import { exerciseSession } from "./session.js";
@@ -161,13 +162,14 @@ try {
     });
   });
   await writeFile('test-results/eye-chart.jpg',Buffer.from(chart,'base64'));
+  await writeFile("test-results/layout.png",Buffer.from(await page.evaluate(layoutPreview,chart),"base64"));
   const panels = await page.evaluate(async () => {
-    const {panelButtons} = await import('./geometry.js');
-    const {paintPanel} = await import('./gl.js');
+    const {createPanels} = await import('./geometry.js');
+    const {paintPanel,atlasWidth,atlasHeight} = await import('./gl.js');
     const canvas = document.createElement('canvas');
-    canvas.width=1200;canvas.height=960;
+    canvas.width=atlasWidth;canvas.height=atlasHeight;
     return [15,40,1000].map(total=>{
-      paintPanel(canvas.getContext('2d'),{dm:39,cursor:Math.min(16,total-1),targets:panelButtons(total),total});
+      paintPanel(canvas.getContext('2d'),{dm:39,cursor:Math.min(16,total-1),panels:createPanels(total),total});
       return canvas.toDataURL().split(',')[1];
     });
   });
