@@ -1,4 +1,6 @@
-# Stereo release verification
+# Stereo verification
+
+The most recent measurements appear first. Earlier entries document regressions and their fixes. The panel position, controls, default distance and memory policy changed during development. See the [README](README.md) for current behavior and test commands.
 
 ## Tracked inputs, 3.9 m and startup performance
 
@@ -20,7 +22,7 @@ Synthetic 150-entry archives used 733,489,914 bytes for Store and 687,430,296 by
 
 The HTTPS worker comparison isolates the change from network module imports at entry to code bundled at page load. Loading the page still costs network time. Header work begins after file selection. App timings show just the portion of the scan remaining at entry. In the final HTTPS test the median first-photo read and decode stages were 2.3 and 112.1 ms for Store, 19.5 and 109 ms for Deflate. The benchmark submits upload batches back to back. The headset spreads them across XR frames.
 
-The C/WASM A/B benchmark compared the previous WASM from `b582463` to this version using the same input and working limits. Median of four warm Node runs after one warm-up per module, with byte-for-byte identical output for both eyes in all three cases.
+The C/WASM A/B benchmark compared the previous WASM from the earlier fixed-workspace build to this version using the same input and working limits. Median of four warm Node runs after one warm-up per module, with byte-for-byte identical output for both eyes in all three cases.
 
 | Packed JPEG | Target | Before | Final |
 | --- | --- | ---: | ---: |
@@ -28,7 +30,7 @@ The C/WASM A/B benchmark compared the previous WASM from `b582463` to this versi
 | 12000 × 4000 | 4096-wide | 390 ms | 278.5 ms |
 | 16000 × 6000 | 48 MP cap | 941 ms | 691 ms |
 
-The remaining physical checks are Quest frame timing, alignment of hands and controllers with the real devices, the XR runtime depth attachment, and first-photo latency using the user's actual ZIP. Expand **First photo** on the entry page after leaving VR.
+The remaining physical checks are Quest frame timing, alignment of hands and controllers with the real devices, the XR runtime depth attachment, and first-photo latency with real headset storage. Expand **First photo** on the entry page after leaving VR.
 
 ## Hand input, album shortcuts and session-sized workspace
 
@@ -50,7 +52,7 @@ The HTTPS redirect and all 16 files were verified. Physical hand tracking, comfo
 
 ## Right-side panel and Exit VR
 
-The user confirmed the scratch-buffer build stopped crashing on Quest. This update preserves that allocation path. All 24 Node tests passed, including button hit areas at four different initial headings. Chrome with simulated XR verified both eyes show the right-side panel and Exit VR, the old panel location is clear, the photo starts at 3.8 m, and + moves it to 4.0 m. Selecting Exit VR during a pending load cancelled it and preserved the cursor. Re-entry started at 3.8 m. The local 50-load stress test passed. The new position and button have not been tested on a physical headset.
+Quest testing confirmed that the scratch-buffer build stopped the observed crashes. This update preserves that allocation path. All 24 Node tests passed, including button hit areas at four different initial headings. Chrome with simulated XR verified both eyes show the right-side panel and Exit VR, the old panel location is clear, the photo starts at 3.8 m, and + moves it to 4.0 m. Selecting Exit VR during a pending load cancelled it and preserved the cursor. Re-entry started at 3.8 m. The local 50-load stress test passed. The new position and button have not been tested on a physical headset.
 
 The production browser checks passed and all 16 live assets matched the local files.
 
@@ -77,7 +79,7 @@ All 16 published files matched the local viewer.
 
 ## Album performance and VR controls
 
-The user confirmed the previous viewport fix on Quest 3 and reported progressive lag during browsing. The revised build passed 21 Node tests, including incremental upload cancellation, row offsets, the 8 MiB per-frame transfer budget and controller hits at the new position. All eight large JPEG runs passed, including a check on every output row of each eye. The 12000 × 4000 baseline JPEG used 4,063,232 bytes of WASM linear memory plus a single 192,000,000-byte output buffer. This excludes file input, GPU allocations and browser overhead.
+On Quest 3 the viewport fix worked, but longer browsing sessions showed progressive lag. The revised build passed 21 Node tests, including incremental upload cancellation, row offsets, the 8 MiB per-frame transfer budget and controller hits at the new position. All eight large JPEG runs passed, including a check on every output row of each eye. The 12000 × 4000 baseline JPEG used 4,063,232 bytes of WASM linear memory plus a single 192,000,000-byte output buffer. This excludes file input, GPU allocations and browser overhead.
 
 Chrome ran the following stress tests using real JPEG decoding, ZIP extraction and WebGL 2 with simulated XR input and swapchains. Each sequence cycled through loose and zipped photos, equal and changing dimensions, and a 4096 × 1025 image every 20 loads. The large threshold fixtures ran separately.
 
@@ -94,7 +96,7 @@ All 16 HTTPS responses matched the staged viewer.
 
 ## Stereo viewport fix
 
-The Quest user reported an ambiguous viewport after the panel fix. The exact headset rectangles were unavailable. The viewer now snapshots each subimage and uses the packed color attachment size to resolve duplicate or empty viewports on a shared stereo-left-right quad. It still uses valid adjacent eye rectangles directly. Unresolved layouts report texture, viewport and request dimensions.
+A Quest 3 test reported an ambiguous viewport after the panel fix. The exact headset rectangles were unavailable. The viewer now snapshots each subimage and uses the packed color attachment size to resolve duplicate or empty viewports on a shared stereo-left-right quad. It still uses valid adjacent eye rectangles directly. Unresolved layouts report texture, viewport and request dimensions.
 
 All 20 Node tests passed. Local and production Chrome tests cleared the destination between five WebGL chart comparisons. Adjacent eye rectangles, duplicate full-width rectangles, duplicate eye-width rectangles with and without attachment metadata, and empty rectangles with valid attachment sizes all matched the decoded reference in both eyes. The simulated session also exercised a smaller shared texture and a retry. A physical headset retest is pending.
 
@@ -102,11 +104,9 @@ The default local DNS resolver now works. The launch URL redirected to a 200 res
 
 ## Quest panel upload fix
 
-The first release failed on a user's Quest 3 with “Panel upload GL error 1280”. The old check ran after both runtime calls and a canvas texture upload, so it cannot identify which call produced the error. This revision checks runtime errors separately, uses the projection layer's default depth format, reads each view once per frame and uploads the panel as RGBA bytes. The shader premultiplies its alpha. Transient draw failures have a three-frame limit.
+The first release failed on Quest 3 with “Panel upload GL error 1280”. The old check ran after both runtime calls and a canvas texture upload, so it cannot identify which call produced the error. This revision checks runtime errors separately, uses the projection layer's default depth format, reads each view once per frame and uploads the panel as RGBA bytes. The shader premultiplies its alpha. Transient draw failures have a three-frame limit.
 
 All 18 Node tests passed. Both the local and production Chrome runs injected real WebGL INVALID_ENUM errors during simulated XR layer setup, subimage acquisition, the first panel upload and the first draw. After recovery, readback confirmed visible panel pixels and transparent surroundings in both eyes. Three consecutive app draw failures correctly ended the session with a specific diagnostic. Physical Quest verification of this revision is still pending.
-
-
 
 ## Initial release
 
