@@ -61,7 +61,7 @@ void main() {
   if (hand) {
     // Warm skin, with softer wrap lighting on the sides of the fingers.
     float warmth = smoothstep(-.42,1.,dot(n,light));
-    rgb = mix(vec3(.51,.265,.18),vec3(.96,.73,.56),warmth)
+    rgb = mix(vec3(.565,.315,.225),vec3(.985,.775,.615),warmth)
         + edge*vec3(.14,.073,.046);
     rgb = mix(rgb,mint,clamp(tips*pinch,0.,1.));
   } else {
