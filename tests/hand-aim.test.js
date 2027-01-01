@@ -39,6 +39,17 @@ function fixture(side='right') {
   return {ray,sample,source,pinches};
 }
 
+test('the wrist contributes 53.2% of a lateral hand translation with a fixed shoulder',()=>{
+  for (const side of ['left','right']) {
+    const {ray,sample}=fixture(side);
+    sample();
+    const start=ray.origin[0];
+    sample({dx:.1});
+    const shift=Math.abs(ray.origin[0]-start);
+    assert.ok(Math.abs(shift-.0532)<1e-6);
+  }
+});
+
 test('curling the fingertips alone does not steer the cursor, even after the hold expires',()=>{
   for(const side of ['left','right']) {
     const {ray,sample}=fixture(side);
@@ -55,19 +66,19 @@ test('curling the fingertips alone does not steer the cursor, even after the hol
 test('early pinch hold protects the last highlight from a neighboring button before selectstart',()=>{
   const {sample,source,pinches}=fixture();
   const aimed=sample();
-  assert.equal(aimed.button.label,'13');
+  assert.equal(aimed.button.label,'11');
   for(let i=0;i<10;i++) assert.equal(sample({dx:.035,curl:1}).button,aimed.button);
   pinches.set(source,aimed);
   for(let i=0;i<40;i++) assert.equal(sample({dx:.035,curl:1}).button,aimed.button);
   pinches.clear();
-  assert.equal(sample({dx:.035}).button.label,'15');
+  assert.equal(sample({dx:.035}).button.label,'13');
 });
 
 test('an unconfirmed pinch expires and tracking loss invalidates the selection',()=>{
   const {sample,source,pinches}=fixture();
   const aimed=sample();
   for(let i=0;i<24;i++) sample({dx:.035,curl:1});
-  assert.equal(sample({dx:.035,curl:1}).button.label,'15');
+  assert.equal(sample({dx:.035,curl:1}).button.label,'13');
   pinches.set(source,aimed);
   assert.equal(sample({missing:true}),null);
   assert.equal(pinches.get(source),null);
@@ -89,7 +100,7 @@ test('adaptive filtering damps small jitter but follows deliberate movement at 7
     }
     assert.ok(Math.sqrt(sum/raw)<.5);
     let frames=0;
-    while(frames<15 && sample({dx:.035,dt:1000/rate})?.button?.label!=='15') frames++;
+    while(frames<15 && sample({dx:.035,dt:1000/rate})?.button?.label!=='13') frames++;
     assert.ok((frames+1)/rate<.12);
   }
 });

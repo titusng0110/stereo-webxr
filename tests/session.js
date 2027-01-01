@@ -367,7 +367,7 @@ export async function exerciseSession(stressCount = 0) {
     const wristOffset=offset([0,0,0],0,.0425,-.0652);
     const aimOffset=offset([0,0,0],.100,.040,.068);
     const t=.21;
-    const wrist=d.map((v,i)=>(t*v*goal.range+(1-t)*(.532*shoulder[i]+.468*wristOffset[i])-aimOffset[i])/(1-(1-t)*.468));
+    const wrist=d.map((v,i)=>(t*v*goal.range+(1-t)*(.468*shoulder[i]+.532*wristOffset[i])-aimOffset[i])/(1-(1-t)*.532));
     const index=offset(wrist,.084,.024);
     function setJoint(name,[x,y,z]) {
       if (!hand.hand.has(name)) hand.hand.set(name,{});

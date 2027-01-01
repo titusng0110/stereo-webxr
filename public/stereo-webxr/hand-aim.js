@@ -2,6 +2,7 @@ import { intersect } from './geometry.js';
 
 // Far-field aim adapted to WebXR joint spaces. See README for the
 // Ultraleap wrist/shoulder model, Meta pinch guidance and 1€ filter.
+const wristWeight = .532;
 const joints = ['wrist','index-finger-phalanx-proximal','middle-finger-phalanx-proximal',
   'pinky-finger-phalanx-proximal','index-finger-phalanx-intermediate',
   'index-finger-phalanx-distal','index-finger-tip','thumb-tip'];
@@ -121,7 +122,7 @@ export class HandAim {
       const neck=eye[12+i]-.05*(eye[4+i]+(i===1?1:0));
       const shoulder=neck+(i===1?0:sign*.1*eye[i]/horizontal);
       const wristPoint=wrist[i]+.0425*radial[i]-.0652*palm[i];
-      origin[i]=.532*shoulder+.468*wristPoint;
+      origin[i]=wristWeight*wristPoint+(1-wristWeight)*shoulder;
       aim[i]=index[i]+this.length*(.85*palm[i]+.20*forward[i]+.20*radial[i]);
     }
     const elapsed=(now-this.lastTime)*.001;
